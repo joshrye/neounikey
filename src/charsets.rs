@@ -150,6 +150,39 @@ pub const OUTPUT_CHARSETS: &[(CharsetId, &str)] = &[
     (CharsetId::UnicodeCString, "Unicode C string"),
 ];
 
+/// Returns `(new_src_idx, new_dst_idx, next_prefer_composite)` for the Toolkit
+/// dialog's Swap button.
+///
+/// `INPUT_CHARSETS` uses a single `"Unicode"` entry (`CharsetId::UnicodeComp`)
+/// because its decoder handles both precomposed and composite Unicode:
+/// - `Output::Unicode` swaps to `Input::Unicode` (`UnicodeComp`) with
+///   `next_prefer_composite = false`.
+/// - `Output::UnicodeComp` swaps to `Input::Unicode` (`UnicodeComp`) with
+///   `next_prefer_composite = true`.
+/// - `Input::Unicode` (`UnicodeComp`) swaps to `Output::UnicodeComp` when
+///   `prefer_composite` is true, or precomposed `Output::Unicode` otherwise.
+pub fn swap_charset_indices(
+    src_idx: usize,
+    dst_idx: usize,
+    prefer_composite: bool,
+) -> Option<(usize, usize, bool)> {
+    let &(src_id, _) = INPUT_CHARSETS.get(src_idx)?;
+    let &(dst_id, _) = OUTPUT_CHARSETS.get(dst_idx)?;
+    let target_src = if dst_id == CharsetId::Unicode {
+        CharsetId::UnicodeComp
+    } else {
+        dst_id
+    };
+    let target_dst = if src_id == CharsetId::UnicodeComp && !prefer_composite {
+        CharsetId::Unicode
+    } else {
+        src_id
+    };
+    let new_src = INPUT_CHARSETS.iter().position(|&(c, _)| c == target_src)?;
+    let new_dst = OUTPUT_CHARSETS.iter().position(|&(c, _)| c == target_dst)?;
+    Some((new_src, new_dst, dst_id == CharsetId::UnicodeComp))
+}
+
 /// Typing code-table list exposed in the main dialog combo box.
 pub const TYPING_CHARSETS: &[(CharsetId, &str)] = &[
     (CharsetId::Unicode, "Unicode"),

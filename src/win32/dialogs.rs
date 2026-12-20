@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::charsets::{
     CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
+    swap_charset_indices,
 };
 use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_to_registry};
 use crate::input_method::{
@@ -110,6 +111,7 @@ struct UiState {
     font: HFONT,
     pref: UserPref,
     expanded: bool,
+    tk_swap_to_composite: bool,
     hotkey_key_vk: u32,
     orig_hotkey_edit_proc: isize,
     macro_edit: MacroTable,
@@ -132,6 +134,7 @@ fn ui_lock() -> &'static Mutex<UiState> {
             font: ptr::null_mut(),
             pref: UserPref::default(),
             expanded: true,
+            tk_swap_to_composite: false,
             hotkey_key_vk: 0,
             orig_hotkey_edit_proc: 0,
             macro_edit: MacroTable::new(),
@@ -720,14 +723,21 @@ pub fn show_toolkit_dialog() {
             EnableWindow(GetDlgItem_shim(hwnd, cid), file_en);
         }
     }
-    ui_lock().lock().unwrap().hwnd_toolkit = hwnd;
+    let mut ui = ui_lock().lock().unwrap();
+    ui.hwnd_toolkit = hwnd;
+    ui.tk_swap_to_composite = false;
 }
 
 unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND => {
             let id = wp & 0xFFFF;
+            let notif = ((wp >> 16) & 0xFFFF) as u16;
             match id {
+                IDC_TK_SRC | IDC_TK_DST if notif == CBN_SELCHANGE => {
+                    ui_lock().lock().unwrap().tk_swap_to_composite = false;
+                    return 0;
+                }
                 IDC_TK_CLIP => {
                     let clip = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
                     let en = i32::from(!clip);
@@ -756,13 +766,11 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp
                 IDC_TK_SWAP => {
                     let s = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_GETCURSEL, 0, 0) } as usize;
                     let d = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_GETCURSEL, 0, 0) } as usize;
-                    if let (Some(&(src_id, _)), Some(&(dst_id, _))) = (INPUT_CHARSETS.get(s), OUTPUT_CHARSETS.get(d)) {
-                        if let Some(new_s) = INPUT_CHARSETS.iter().position(|&(c, _)| c == dst_id) {
-                            unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_SETCURSEL, new_s, 0) };
-                        }
-                        if let Some(new_d) = OUTPUT_CHARSETS.iter().position(|&(c, _)| c == src_id) {
-                            unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_SETCURSEL, new_d, 0) };
-                        }
+                    let prefer_comp = ui_lock().lock().unwrap().tk_swap_to_composite;
+                    if let Some((new_s, new_d, next_prefer_comp)) = swap_charset_indices(s, d, prefer_comp) {
+                        ui_lock().lock().unwrap().tk_swap_to_composite = next_prefer_comp;
+                        unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_SETCURSEL, new_s, 0) };
+                        unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_SETCURSEL, new_d, 0) };
                     }
                     return 0;
                 }
@@ -851,7 +859,9 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp
             return 0;
         }
         WM_DESTROY => {
-            ui_lock().lock().unwrap().hwnd_toolkit = ptr::null_mut();
+            let mut ui = ui_lock().lock().unwrap();
+            ui.hwnd_toolkit = ptr::null_mut();
+            ui.tk_swap_to_composite = false;
             return 0;
         }
         _ => {}

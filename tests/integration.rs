@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use neounikey::charsets::{
-    CharsetId, ConvertOptions, convert_bytes, convert_file, decode_to_internal,
-    encode_internal_slice,
+    CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, convert_bytes, convert_file,
+    decode_to_internal, encode_internal_slice, swap_charset_indices,
 };
 use neounikey::config::{HotkeyTracker, Modifiers, SwitchHotkey, UserPref};
 use neounikey::engine::UkEngine;
@@ -532,4 +532,42 @@ fn configurable_switch_hotkey_roundtrip_and_matching() {
     let off = SwitchHotkey { ctrl: false, shift: false, alt: false, win: false, key_vk: b'Z' as u32 };
     let a_off = tr.on_key(off, b'Z' as i32, false, Modifiers::default());
     assert!(!a_off.trigger && !a_off.swallow);
+}
+
+#[test]
+fn toolkit_swap_charset_handles_unicode_and_composite() {
+    let in_idx = |cs| INPUT_CHARSETS.iter().position(|&(c, _)| c == cs).unwrap();
+    let out_idx = |cs| OUTPUT_CHARSETS.iter().position(|&(c, _)| c == cs).unwrap();
+
+    let in_bkhcm2 = in_idx(CharsetId::BkHcm2);
+    let out_bkhcm2 = out_idx(CharsetId::BkHcm2);
+    let in_uni = in_idx(CharsetId::UnicodeComp);
+    let out_uni = out_idx(CharsetId::Unicode);
+    let out_uni_comp = out_idx(CharsetId::UnicodeComp);
+
+    // BK HCM 2 -> Unicode <-> Unicode -> BK HCM 2
+    assert_eq!(swap_charset_indices(in_bkhcm2, out_uni, false), Some((in_uni, out_bkhcm2, false)));
+    assert_eq!(swap_charset_indices(in_uni, out_bkhcm2, false), Some((in_bkhcm2, out_uni, false)));
+
+    // BK HCM 2 -> Unicode (Composite - To hop) <-> Unicode -> BK HCM 2
+    assert_eq!(swap_charset_indices(in_bkhcm2, out_uni_comp, false), Some((in_uni, out_bkhcm2, true)));
+    assert_eq!(swap_charset_indices(in_uni, out_bkhcm2, true), Some((in_bkhcm2, out_uni_comp, false)));
+
+    // Unicode -> Unicode (Composite - To hop) toggles back and forth with Unicode -> Unicode
+    assert_eq!(swap_charset_indices(in_uni, out_uni_comp, false), Some((in_uni, out_uni, true)));
+    assert_eq!(swap_charset_indices(in_uni, out_uni, true), Some((in_uni, out_uni_comp, false)));
+
+    // Every input charset swaps cleanly with every output charset
+    for s in 0..INPUT_CHARSETS.len() {
+        for d in 0..OUTPUT_CHARSETS.len() {
+            for prefer in [false, true] {
+                let (ns, nd, _) = swap_charset_indices(s, d, prefer).expect("valid swap pair");
+                assert!(ns < INPUT_CHARSETS.len() && nd < OUTPUT_CHARSETS.len());
+            }
+        }
+    }
+
+    // Out-of-bounds indices return None without panicking
+    assert_eq!(swap_charset_indices(INPUT_CHARSETS.len(), 0, false), None);
+    assert_eq!(swap_charset_indices(0, OUTPUT_CHARSETS.len(), true), None);
 }
