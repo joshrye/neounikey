@@ -26,7 +26,7 @@ NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-
 
 ## Keyboard Shortcuts
 
-- `Ctrl+Shift` or `Alt+Z`: Toggle Vietnamese / English mode
+- Configurable switch hotkey (`Ctrl`/`Shift`/`Alt`/`Win` + optional key, default `Ctrl+Shift`): Toggle Vietnamese / English mode
 - `Ctrl+Shift+F1`: Unicode
 - `Ctrl+Shift+F2`: TCVN3 (ABC)
 - `Ctrl+Shift+F3`: VNI Windows

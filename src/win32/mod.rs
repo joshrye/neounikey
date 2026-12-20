@@ -67,10 +67,17 @@ pub const WM_SETTEXT: UINT = 0x000C;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_SYSCOMMAND: UINT = 0x0112;
 pub const WM_TIMER: UINT = 0x0113;
+pub const WM_GETDLGCODE: UINT = 0x0087;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_KEYUP: UINT = 0x0101;
+pub const WM_CHAR: UINT = 0x0102;
+pub const WM_DEADCHAR: UINT = 0x0103;
 pub const WM_SYSKEYDOWN: UINT = 0x0104;
 pub const WM_SYSKEYUP: UINT = 0x0105;
+pub const WM_SYSCHAR: UINT = 0x0106;
+pub const WM_SYSDEADCHAR: UINT = 0x0107;
+pub const WM_CUT: UINT = 0x0300;
+pub const WM_PASTE: UINT = 0x0302;
 pub const WM_IME_COMPOSITION: UINT = 0x010F;
 pub const WM_LBUTTONDOWN: UINT = 0x0201;
 pub const WM_LBUTTONDBLCLK: UINT = 0x0203;
@@ -126,6 +133,7 @@ pub const BS_AUTOCHECKBOX: DWORD = 0x0000_0003;
 pub const BS_GROUPBOX: DWORD = 0x0000_0007;
 pub const BS_AUTORADIOBUTTON: DWORD = 0x0000_0009;
 pub const CBS_DROPDOWNLIST: DWORD = 0x0000_0003;
+pub const ES_CENTER: DWORD = 0x0000_0001;
 pub const ES_AUTOHSCROLL: DWORD = 0x0000_0080;
 pub const ES_MULTILINE: DWORD = 0x0000_0004;
 pub const ES_READONLY: DWORD = 0x0000_0800;
@@ -155,7 +163,9 @@ pub const MB_ICONQUESTION: UINT = 0x20;
 pub const MB_ICONWARNING: UINT = 0x30;
 pub const MB_ICONINFORMATION: UINT = 0x40;
 pub const IDYES: i32 = 6;
+pub const GWLP_WNDPROC: i32 = -4;
 pub const GWLP_USERDATA: i32 = -21;
+pub const DLGC_WANTALLKEYS: LRESULT = 0x0004;
 
 // Hooks & Input
 pub const WH_KEYBOARD_LL: i32 = 13;
@@ -174,6 +184,7 @@ pub const PROCESS_QUERY_INFORMATION: DWORD = 0x0400;
 
 // Virtual keys
 pub const VK_BACK: i32 = 0x08;
+pub const VK_TAB: i32 = 0x09;
 pub const VK_RETURN: i32 = 0x0D;
 pub const VK_SHIFT: i32 = 0x10;
 pub const VK_CONTROL: i32 = 0x11;
@@ -181,8 +192,11 @@ pub const VK_MENU: i32 = 0x12;
 pub const VK_CAPITAL: i32 = 0x14;
 pub const VK_ESCAPE: i32 = 0x1B;
 pub const VK_INSERT: i32 = 0x2D;
+pub const VK_DELETE: i32 = 0x2E;
 pub const VK_V: i32 = 0x56;
 pub const VK_Z: i32 = 0x5A;
+pub const VK_LWIN: i32 = 0x5B;
+pub const VK_RWIN: i32 = 0x5C;
 pub const VK_NUMPAD0: i32 = 0x60;
 pub const VK_NUMPAD9: i32 = 0x69;
 pub const VK_F1: i32 = 0x70;
@@ -552,6 +566,13 @@ unsafe extern "system" {
     pub fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: LPCWSTR) -> HCURSOR;
     pub fn GetWindowLongPtrW(hWnd: HWND, nIndex: i32) -> isize;
     pub fn SetWindowLongPtrW(hWnd: HWND, nIndex: i32, dwNewLong: isize) -> isize;
+    pub fn CallWindowProcW(
+        lpPrevWndFunc: isize,
+        hWnd: HWND,
+        Msg: UINT,
+        wParam: WPARAM,
+        lParam: LPARAM,
+    ) -> LRESULT;
     pub fn SetWindowsHookExA(idHook: i32, lpfn: HOOKPROC, hmod: HINSTANCE, dwThreadId: DWORD) -> HHOOK;
     pub fn UnhookWindowsHookEx(hhk: HHOOK) -> BOOL;
     pub fn CallNextHookEx(hhk: HHOOK, nCode: i32, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
@@ -566,6 +587,7 @@ unsafe extern "system" {
     ) -> HWINEVENTHOOK;
     pub fn UnhookWinEvent(hWinEventHook: HWINEVENTHOOK) -> BOOL;
     pub fn GetKeyState(nVirtKey: i32) -> i16;
+    pub fn GetAsyncKeyState(vKey: i32) -> i16;
     pub fn GetKeyboardState(lpKeyState: *mut BYTE) -> BOOL;
     pub fn GetKeyboardLayout(idThread: DWORD) -> HKL;
     pub fn MapVirtualKeyA(uCode: UINT, uMapType: UINT) -> UINT;

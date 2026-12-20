@@ -12,12 +12,262 @@ pub const REG_SUBKEY: &str = r"Software\PkLong\UniKey";
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE_NAME: &str = "UniKey";
 
+/// Configurable E/V switching hotkey (`Ctrl`/`Shift`/`Alt`/`Win` + optional key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwitchHotkey {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+    /// Win32 virtual-key code (`0` = modifier-only combination, e.g. `Ctrl+Shift`).
+    pub key_vk: u32,
+}
+
+impl Default for SwitchHotkey {
+    fn default() -> Self {
+        Self {
+            ctrl: true,
+            shift: true,
+            alt: false,
+            win: false,
+            key_vk: 0,
+        }
+    }
+}
+
+impl SwitchHotkey {
+    pub fn is_modifier_vk(vk: i32) -> bool {
+        matches!(
+            vk,
+            0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
+        )
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.ctrl || self.shift || self.alt || self.win
+    }
+
+    pub fn matches_mods(&self, mods: Modifiers) -> bool {
+        self.ctrl == mods.ctrl
+            && self.shift == mods.shift
+            && self.alt == mods.alt
+            && self.win == mods.win
+    }
+
+    pub fn contains_modifier_vk(&self, vk: i32) -> bool {
+        match vk {
+            0x11 | 0xA2 | 0xA3 => self.ctrl,
+            0x10 | 0xA0 | 0xA1 => self.shift,
+            0x12 | 0xA4 | 0xA5 => self.alt,
+            0x5B | 0x5C => self.win,
+            _ => false,
+        }
+    }
+
+    pub fn to_dword(self) -> u32 {
+        let mut bits = 0u32;
+        if self.ctrl {
+            bits |= 0x01;
+        }
+        if self.shift {
+            bits |= 0x02;
+        }
+        if self.alt {
+            bits |= 0x04;
+        }
+        if self.win {
+            bits |= 0x08;
+        }
+        bits | ((self.key_vk & 0xFF) << 8)
+    }
+
+    pub fn from_dword(v: u32) -> Self {
+        let mut hk = Self {
+            ctrl: (v & 0x01) != 0,
+            shift: (v & 0x02) != 0,
+            alt: (v & 0x04) != 0,
+            win: (v & 0x08) != 0,
+            key_vk: (v >> 8) & 0xFF,
+        };
+        hk.validate();
+        hk
+    }
+
+    pub fn validate(&mut self) {
+        if self.key_vk > 0xFE || self.key_vk == 0xE7 || Self::is_modifier_vk(self.key_vk as i32) {
+            self.key_vk = 0;
+        }
+    }
+
+    pub fn vk_to_label(vk: u32) -> String {
+        match vk {
+            0 => String::new(),
+            0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
+            0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+            0x60..=0x69 => format!("Num {}", vk - 0x60),
+            0x08 => "Backspace".into(),
+            0x09 => "Tab".into(),
+            0x0D => "Enter".into(),
+            0x13 => "Pause".into(),
+            0x14 => "CapsLock".into(),
+            0x1B => "Esc".into(),
+            0x20 => "Space".into(),
+            0x21 => "PageUp".into(),
+            0x22 => "PageDown".into(),
+            0x23 => "End".into(),
+            0x24 => "Home".into(),
+            0x25 => "Left".into(),
+            0x26 => "Up".into(),
+            0x27 => "Right".into(),
+            0x28 => "Down".into(),
+            0x2C => "PrtSc".into(),
+            0x2D => "Insert".into(),
+            0x2E => "Delete".into(),
+            0x6A => "Num *".into(),
+            0x6B => "Num +".into(),
+            0x6D => "Num -".into(),
+            0x6E => "Num .".into(),
+            0x6F => "Num /".into(),
+            0x90 => "NumLock".into(),
+            0x91 => "Scroll".into(),
+            0xBA => ";".into(),
+            0xBB => "=".into(),
+            0xBC => ",".into(),
+            0xBD => "-".into(),
+            0xBE => ".".into(),
+            0xBF => "/".into(),
+            0xC0 => "`".into(),
+            0xDB => "[".into(),
+            0xDC => "\\".into(),
+            0xDD => "]".into(),
+            0xDE => "'".into(),
+            _ => format!("0x{vk:02X}"),
+        }
+    }
+
+    pub fn format(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".into());
+        }
+        if self.shift {
+            parts.push("Shift".into());
+        }
+        if self.alt {
+            parts.push("Alt".into());
+        }
+        if self.win {
+            parts.push("Win".into());
+        }
+        if self.key_vk != 0 {
+            parts.push(Self::vk_to_label(self.key_vk));
+        }
+        if parts.is_empty() {
+            "(None)".into()
+        } else {
+            parts.join("+")
+        }
+    }
+}
+
+/// Snapshot of held modifier keys (including the current key event).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+/// Result produced by `HotkeyTracker::on_key`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyAction {
+    pub trigger: bool,
+    pub swallow: bool,
+}
+
+/// Stateful matcher for configurable modifier-only and modifier+key hotkeys.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HotkeyTracker {
+    armed: bool,
+    key_down_swallow: bool,
+}
+
+impl HotkeyTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.armed = false;
+        self.key_down_swallow = false;
+    }
+
+    pub fn on_key(
+        &mut self,
+        hk: SwitchHotkey,
+        vk: i32,
+        is_up: bool,
+        mods: Modifiers,
+    ) -> HotkeyAction {
+        if !hk.is_active() {
+            self.reset();
+            return HotkeyAction::default();
+        }
+        if hk.key_vk == 0 {
+            self.key_down_swallow = false;
+            if !is_up {
+                if SwitchHotkey::is_modifier_vk(vk) && hk.matches_mods(mods) {
+                    self.armed = true;
+                } else {
+                    self.armed = false;
+                }
+                return HotkeyAction::default();
+            }
+            if self.armed && SwitchHotkey::is_modifier_vk(vk) && hk.contains_modifier_vk(vk) {
+                self.armed = false;
+                return HotkeyAction {
+                    trigger: true,
+                    swallow: false,
+                };
+            }
+            HotkeyAction::default()
+        } else {
+            self.armed = false;
+            if vk == hk.key_vk as i32 {
+                if !is_up {
+                    if self.key_down_swallow {
+                        return HotkeyAction {
+                            trigger: false,
+                            swallow: true,
+                        };
+                    }
+                    if hk.matches_mods(mods) {
+                        self.key_down_swallow = true;
+                        return HotkeyAction {
+                            trigger: true,
+                            swallow: true,
+                        };
+                    }
+                } else if self.key_down_swallow {
+                    self.key_down_swallow = false;
+                    return HotkeyAction {
+                        trigger: false,
+                        swallow: true,
+                    };
+                }
+            }
+            HotkeyAction::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPref {
     pub show_dlg: bool,
     pub vietnamese: bool,
     pub code_table: i32,
-    pub switch_key: i32, // 0 = Ctrl+Shift, 1 = Alt+Z
+    pub switch_hotkey: SwitchHotkey,
     pub input_method: i32,
     pub free_marking: bool,
     pub modern_style: bool,
@@ -52,7 +302,7 @@ impl Default for UserPref {
             show_dlg: true,
             vietnamese: true,
             code_table: CharsetId::Unicode as i32,
-            switch_key: 0,
+            switch_hotkey: SwitchHotkey::default(),
             input_method: InputMethodId::Telex as i32,
             free_marking: true,
             modern_style: false,
@@ -87,9 +337,7 @@ impl UserPref {
         if !CharsetId::is_valid_typing_charset(self.code_table) {
             self.code_table = CharsetId::Unicode as i32;
         }
-        if self.switch_key < 0 || self.switch_key >= 2 {
-            self.switch_key = 0;
-        }
+        self.switch_hotkey.validate();
         if InputMethodId::from_i32(self.input_method).is_none() {
             self.input_method = InputMethodId::Telex as i32;
         }
@@ -129,7 +377,9 @@ pub fn load_from_registry() -> UserPref {
     pref.show_dlg = reg::read_dword(hkey, "ShowDlg").map(|v| v != 0).unwrap_or(pref.show_dlg);
     pref.vietnamese = reg::read_dword(hkey, "Vietnamese").map(|v| v != 0).unwrap_or(pref.vietnamese);
     pref.code_table = reg::read_dword(hkey, "CodeTable").map(|v| v as i32).unwrap_or(pref.code_table);
-    pref.switch_key = reg::read_dword(hkey, "SwitchKey").map(|v| v as i32).unwrap_or(pref.switch_key);
+    pref.switch_hotkey = reg::read_dword(hkey, "SwitchHotkey")
+        .map(SwitchHotkey::from_dword)
+        .unwrap_or(pref.switch_hotkey);
     pref.input_method = reg::read_dword(hkey, "InputMethod").map(|v| v as i32).unwrap_or(pref.input_method);
     pref.free_marking = reg::read_dword(hkey, "FreeMarking").map(|v| v != 0).unwrap_or(pref.free_marking);
     pref.modern_style = reg::read_dword(hkey, "ModernStyle").map(|v| v != 0).unwrap_or(pref.modern_style);
@@ -168,7 +418,7 @@ pub fn save_to_registry(pref: &UserPref) -> bool {
     reg::write_dword(hkey, "ShowDlg", u32::from(pref.show_dlg));
     reg::write_dword(hkey, "Vietnamese", u32::from(pref.vietnamese));
     reg::write_dword(hkey, "CodeTable", pref.code_table as u32);
-    reg::write_dword(hkey, "SwitchKey", pref.switch_key as u32);
+    reg::write_dword(hkey, "SwitchHotkey", pref.switch_hotkey.to_dword());
     reg::write_dword(hkey, "InputMethod", pref.input_method as u32);
     reg::write_dword(hkey, "FreeMarking", u32::from(pref.free_marking));
     reg::write_dword(hkey, "ModernStyle", u32::from(pref.modern_style));

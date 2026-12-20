@@ -4,7 +4,7 @@ use neounikey::charsets::{
     CharsetId, ConvertOptions, convert_bytes, convert_file, decode_to_internal,
     encode_internal_slice,
 };
-use neounikey::config::UserPref;
+use neounikey::config::{HotkeyTracker, Modifiers, SwitchHotkey, UserPref};
 use neounikey::engine::UkEngine;
 use neounikey::input_method::{InputMethodId, load_keymap_file, parse_keymap_str, save_keymap_file};
 use neounikey::macro_table::MacroTable;
@@ -459,14 +459,77 @@ fn process_state_and_user_pref_validation() {
 
     let mut pref = UserPref {
         code_table: 9999,
-        switch_key: 42,
+        switch_hotkey: SwitchHotkey {
+            ctrl: true,
+            shift: false,
+            alt: true,
+            win: false,
+            key_vk: 0x10, // modifier VK must be cleared
+        },
         input_method: -5,
         macro_path: String::new(),
         ..UserPref::default()
     };
     pref.validate();
     assert_eq!(pref.code_table, CharsetId::Unicode as i32);
-    assert_eq!(pref.switch_key, 0);
+    assert_eq!(pref.switch_hotkey.key_vk, 0);
+    assert!(pref.switch_hotkey.ctrl && pref.switch_hotkey.alt);
     assert_eq!(pref.input_method, InputMethodId::Telex as i32);
     assert!(!pref.macro_path.is_empty());
+}
+
+#[test]
+fn configurable_switch_hotkey_roundtrip_and_matching() {
+    // Default is Ctrl+Shift
+    let def = SwitchHotkey::default();
+    assert_eq!(def.format(), "Ctrl+Shift");
+    assert_eq!(SwitchHotkey::from_dword(def.to_dword()), def);
+
+    // Modifier-only Ctrl+Shift triggers on release, not when interrupted by F1 or Alt
+    let mut tr = HotkeyTracker::new();
+    let cs = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let c_only = Modifiers { ctrl: true, ..Default::default() };
+    assert!(!tr.on_key(def, 0xA2, false, c_only).trigger); // LCtrl down
+    assert!(!tr.on_key(def, 0xA0, false, cs).trigger); // LShift down
+    let rel = tr.on_key(def, 0xA0, true, c_only); // LShift up
+    assert!(rel.trigger && !rel.swallow);
+    assert!(!tr.on_key(def, 0xA2, true, Modifiers::default()).trigger); // LCtrl up doesn't re-trigger
+
+    // Interrupted by another key (Ctrl+Shift+F1) must NOT toggle
+    assert!(!tr.on_key(def, 0xA2, false, c_only).trigger);
+    assert!(!tr.on_key(def, 0xA0, false, cs).trigger);
+    assert!(!tr.on_key(def, 0x70, false, cs).trigger); // F1 down
+    assert!(!tr.on_key(def, 0x70, true, cs).trigger); // F1 up
+    assert!(!tr.on_key(def, 0xA0, true, c_only).trigger);
+    assert!(!tr.on_key(def, 0xA2, true, Modifiers::default()).trigger);
+
+    // Interrupted by extra modifier (Ctrl+Shift+Alt) must NOT toggle
+    let csa = Modifiers { ctrl: true, shift: true, alt: true, win: false };
+    assert!(!tr.on_key(def, 0xA2, false, c_only).trigger);
+    assert!(!tr.on_key(def, 0xA0, false, cs).trigger);
+    assert!(!tr.on_key(def, 0xA4, false, csa).trigger); // Alt down
+    assert!(!tr.on_key(def, 0xA4, true, cs).trigger); // Alt up
+    assert!(!tr.on_key(def, 0xA0, true, c_only).trigger);
+
+    // Modifier + key (Win+Space) triggers on down, swallows key down/repeat/up
+    let win_space = SwitchHotkey { ctrl: false, shift: false, alt: false, win: true, key_vk: 0x20 };
+    assert_eq!(win_space.format(), "Win+Space");
+    assert_eq!(SwitchHotkey::from_dword(win_space.to_dword()), win_space);
+    let w_only = Modifiers { win: true, ..Default::default() };
+    let a1 = tr.on_key(win_space, 0x20, false, w_only);
+    assert!(a1.trigger && a1.swallow);
+    let rep = tr.on_key(win_space, 0x20, false, w_only);
+    assert!(!rep.trigger && rep.swallow);
+    let up = tr.on_key(win_space, 0x20, true, Modifiers::default());
+    assert!(!up.trigger && up.swallow);
+
+    // Extra modifier prevents trigger for modifier+key hotkey
+    let cw = Modifiers { ctrl: true, win: true, ..Default::default() };
+    let miss = tr.on_key(win_space, 0x20, false, cw);
+    assert!(!miss.trigger && !miss.swallow);
+
+    // Disabled hotkey (no modifiers selected) never triggers
+    let off = SwitchHotkey { ctrl: false, shift: false, alt: false, win: false, key_vk: b'Z' as u32 };
+    let a_off = tr.on_key(off, b'Z' as i32, false, Modifiers::default());
+    assert!(!a_off.trigger && !a_off.swallow);
 }

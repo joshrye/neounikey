@@ -9,7 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use crate::charsets::CharsetId;
-use crate::config::{UserPref, default_keymap_path, default_process_state_path};
+use crate::config::{
+    HotkeyTracker, Modifiers, UserPref, default_keymap_path, default_process_state_path,
+};
 use crate::engine::{EngineOutput, UkEngine};
 use crate::input_method::{InputMethodId, load_keymap_file};
 use crate::process_state::ProcessStateStore;
@@ -40,8 +42,7 @@ struct HookState {
     right_shift_was_down: bool,
 
     // Switch hotkey tracking
-    sw_mod1_down: bool,
-    sw_mod2_down: bool,
+    hotkey_tracker: HotkeyTracker,
     ctrl_tap_pending: bool,
     shift_tap_pending: bool,
     fn_swallow_up: bool,
@@ -92,8 +93,7 @@ impl HookState {
             shift_released_extern: false,
             left_shift_was_down: false,
             right_shift_was_down: false,
-            sw_mod1_down: false,
-            sw_mod2_down: false,
+            hotkey_tracker: HotkeyTracker::new(),
             ctrl_tap_pending: false,
             shift_tap_pending: false,
             fn_swallow_up: false,
@@ -148,6 +148,7 @@ impl HookState {
                 self.engine.set_input_method(im);
             }
         }
+        self.hotkey_tracker.reset();
         self.engine.reset();
     }
 }
@@ -709,6 +710,49 @@ fn execute_injection_inner(action: InjectAction) {
     }
 }
 
+fn read_event_modifiers(vk: i32, is_up: bool) -> Modifiers {
+    unsafe {
+        let down = |k: i32| (GetAsyncKeyState(k) as u16 & 0x8000) != 0;
+        let mut lctrl = down(VK_LCONTROL);
+        let mut rctrl = down(VK_RCONTROL);
+        let mut lshift = down(VK_LSHIFT);
+        let mut rshift = down(VK_RSHIFT);
+        let mut lalt = down(VK_LMENU);
+        let mut ralt = down(VK_RMENU);
+        let mut lwin = down(VK_LWIN);
+        let mut rwin = down(VK_RWIN);
+        match vk {
+            VK_LCONTROL => lctrl = !is_up,
+            VK_RCONTROL => rctrl = !is_up,
+            VK_CONTROL => {
+                lctrl = !is_up;
+                rctrl = !is_up;
+            }
+            VK_LSHIFT => lshift = !is_up,
+            VK_RSHIFT => rshift = !is_up,
+            VK_SHIFT => {
+                lshift = !is_up;
+                rshift = !is_up;
+            }
+            VK_LMENU => lalt = !is_up,
+            VK_RMENU => ralt = !is_up,
+            VK_MENU => {
+                lalt = !is_up;
+                ralt = !is_up;
+            }
+            VK_LWIN => lwin = !is_up,
+            VK_RWIN => rwin = !is_up,
+            _ => {}
+        }
+        Modifiers {
+            ctrl: lctrl || rctrl,
+            shift: lshift || rshift,
+            alt: lalt || ralt,
+            win: lwin || rwin,
+        }
+    }
+}
+
 unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let kbd_hook = KBD_HOOK.get().map(|m| *m.lock().unwrap() as HHOOK).unwrap_or(ptr::null_mut());
     if n_code < 0 || l_param == 0 {
@@ -741,17 +785,13 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
             return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
         }
 
-        // 1. Switch hotkey tracking (Ctrl+Shift or Alt+Z on release)
-        let is_mod1 = if st.pref.switch_key != 0 {
-            vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU
-        } else {
-            vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
-        };
-        let is_mod2 = if st.pref.switch_key != 0 {
-            vk == VK_Z
-        } else {
-            vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
-        };
+        // 1. Configurable E/V switch hotkey tracking
+        let ev_mods = read_event_modifiers(vk, is_up);
+        let hk = st.pref.switch_hotkey;
+        let hk_act = st.hotkey_tracker.on_key(hk, vk, is_up, ev_mods);
+        if hk_act.swallow {
+            swallow = true;
+        }
 
         if !is_up {
             if !alt && (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
@@ -764,77 +804,65 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                 st.engine.reset();
             }
 
-            if matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) && !ctrl && !alt && !win_down && !st.sw_mod1_down {
+            if matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT) && !ctrl && !alt && !win_down {
                 st.shift_tap_pending = true;
             } else {
                 st.shift_tap_pending = false;
             }
+        } else if st.ctrl_tap_pending && (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
+            st.ctrl_tap_pending = false;
+            st.engine.reset();
+        }
 
-            if is_mod1 {
-                st.sw_mod1_down = true;
-            } else if is_mod2 {
-                st.sw_mod2_down = true;
-            } else {
-                st.sw_mod1_down = false;
-                st.sw_mod2_down = false;
+        if hk_act.trigger {
+            let new_mode = !st.pref.vietnamese;
+            st.pref.vietnamese = new_mode;
+            st.engine.options.viet_mode = new_mode;
+            st.engine.reset();
+            st.shift_tap_pending = false;
+            let pid = st.fg_pid;
+            if st.pref.per_app_mode && pid != 0 {
+                let exe = query_exe_basename_upper(pid).unwrap_or_default();
+                st.process_states.set_for_pid(pid, &exe, new_mode);
             }
-        } else {
-            if st.ctrl_tap_pending && (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
-                st.ctrl_tap_pending = false;
-                st.engine.reset();
-            }
-            if st.sw_mod1_down && st.sw_mod2_down && (is_mod1 || is_mod2) {
-                let new_mode = !st.pref.vietnamese;
-                st.pref.vietnamese = new_mode;
-                st.engine.options.viet_mode = new_mode;
-                st.engine.reset();
-                let pid = st.fg_pid;
-                if st.pref.per_app_mode && pid != 0 {
-                    let exe = query_exe_basename_upper(pid).unwrap_or_default();
-                    st.process_states.set_for_pid(pid, &exe, new_mode);
-                }
-                post_msg = Some((st.hwnd_main, WM_APP_SWITCH_NOTIFY, 0));
-            }
-            if is_mod1 {
-                st.sw_mod1_down = false;
-            }
-            if is_mod2 {
-                st.sw_mod2_down = false;
-            }
+            post_msg = Some((st.hwnd_main, WM_APP_SWITCH_NOTIFY, 0));
         }
 
         // 2. Global shortcuts (Ctrl+Shift+F1..F6 / F9)
-        if is_up {
-            if st.fn_swallow_up && (VK_F1..=VK_F6).contains(&vk) {
-                st.fn_swallow_up = false;
-                swallow = true;
-            } else if ctrl && shift && vk == VK_F9 {
-                post_msg = Some((st.hwnd_main, WM_APP_CONVERT_CLIPBOARD, 0));
-                swallow = true;
-            }
-        } else if ctrl && shift {
-            let shortcut = match vk {
-                VK_F1 => Some((WM_APP_SET_CHARSET, CharsetId::Unicode as WPARAM)),
-                VK_F2 => Some((WM_APP_SET_CHARSET, CharsetId::Tcvn3 as WPARAM)),
-                VK_F3 => Some((WM_APP_SET_CHARSET, CharsetId::VniWin as WPARAM)),
-                VK_F4 => Some((WM_APP_SET_CHARSET, CharsetId::Viqr as WPARAM)),
-                VK_F5 => Some((WM_APP_SHOW_CONFIG, 0)),
-                VK_F6 => Some((WM_APP_SHOW_TOOLKIT, 0)),
-                VK_F9 => {
+        if !swallow {
+            if is_up {
+                if st.fn_swallow_up && (VK_F1..=VK_F6).contains(&vk) {
+                    st.fn_swallow_up = false;
                     swallow = true;
-                    None
+                } else if ctrl && shift && vk == VK_F9 {
+                    post_msg = Some((st.hwnd_main, WM_APP_CONVERT_CLIPBOARD, 0));
+                    swallow = true;
                 }
-                _ => None,
-            };
-            if let Some((msg, wp)) = shortcut {
-                post_msg = Some((st.hwnd_main, msg, wp));
-                st.fn_swallow_up = true;
-                swallow = true;
+            } else if ctrl && shift {
+                let shortcut = match vk {
+                    VK_F1 => Some((WM_APP_SET_CHARSET, CharsetId::Unicode as WPARAM)),
+                    VK_F2 => Some((WM_APP_SET_CHARSET, CharsetId::Tcvn3 as WPARAM)),
+                    VK_F3 => Some((WM_APP_SET_CHARSET, CharsetId::VniWin as WPARAM)),
+                    VK_F4 => Some((WM_APP_SET_CHARSET, CharsetId::Viqr as WPARAM)),
+                    VK_F5 => Some((WM_APP_SHOW_CONFIG, 0)),
+                    VK_F6 => Some((WM_APP_SHOW_TOOLKIT, 0)),
+                    VK_F9 => {
+                        swallow = true;
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some((msg, wp)) = shortcut {
+                    post_msg = Some((st.hwnd_main, msg, wp));
+                    st.fn_swallow_up = true;
+                    swallow = true;
+                }
             }
         }
 
         // 3. Shift-release manual non-VN restore (clean standalone Shift tap)
         if !swallow
+            && !hk_act.trigger
             && is_up
             && (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)
         {

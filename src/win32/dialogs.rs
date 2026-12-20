@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::charsets::{
     CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
 };
-use crate::config::{UserPref, default_keymap_path, default_macro_path, save_to_registry};
+use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_to_registry};
 use crate::input_method::{
     INPUT_METHODS, InputMethodId, KeyMapEntry, builtin_keymap_entries, load_keymap_file,
     save_keymap_file,
@@ -30,8 +30,11 @@ use crate::win32::*;
 const IDC_CODETABLE: usize = 1002;
 const IDC_INPUTMETHOD: usize = 1042;
 const IDC_KEYMAP_BTN: usize = 1105;
-const IDC_SW_CTRLSHIFT: usize = 1004;
-const IDC_SW_ALTZ: usize = 1005;
+const IDC_SW_CTRL: usize = 1004;
+const IDC_SW_SHIFT: usize = 1005;
+const IDC_SW_ALT: usize = 1006;
+const IDC_SW_WIN: usize = 1007;
+const IDC_SW_KEY: usize = 1009;
 const IDC_CLOSE: usize = 1;
 const IDC_EXIT: usize = 1014;
 const IDC_EXPAND: usize = 1023;
@@ -107,6 +110,8 @@ struct UiState {
     font: HFONT,
     pref: UserPref,
     expanded: bool,
+    hotkey_key_vk: u32,
+    orig_hotkey_edit_proc: isize,
     macro_edit: MacroTable,
     macro_path: String,
     keymap_edit: Vec<KeyMapEntry>,
@@ -127,6 +132,8 @@ fn ui_lock() -> &'static Mutex<UiState> {
             font: ptr::null_mut(),
             pref: UserPref::default(),
             expanded: true,
+            hotkey_key_vk: 0,
+            orig_hotkey_edit_proc: 0,
             macro_edit: MacroTable::new(),
             macro_path: default_macro_path().to_string_lossy().into_owned(),
             keymap_edit: Vec::new(),
@@ -280,7 +287,7 @@ pub fn show_config_dialog() {
         }
         return;
     }
-    let w = 480;
+    let w = 512;
     let h = 440;
     let (x, y) = center_window(w, h);
     let cls = to_wide("NeoUnikeyConfigDlg");
@@ -304,11 +311,15 @@ pub fn show_config_dialog() {
     if hwnd.is_null() {
         return;
     }
+    {
+        let mut ui = ui_lock().lock().unwrap();
+        ui.hotkey_key_vk = pref.switch_hotkey.key_vk;
+    }
     let vi = pref.viet_gui;
     unsafe {
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Điều khiển" } else { "Settings" }, BS_GROUPBOX, 0, 12, 10, 326, 110, 0);
-        mk_ctrl(hwnd, font, "STATIC", if vi { "Bảng mã:" } else { "Character set:" }, SS_LEFT, 0, 22, 34, 92, 20, 0);
-        let cb_cs = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 118, 30, 206, 220, IDC_CODETABLE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Điều khiển" } else { "Settings" }, BS_GROUPBOX, 0, 12, 10, 358, 110, 0);
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Bảng mã:" } else { "Character set:" }, SS_LEFT, 0, 22, 34, 90, 20, 0);
+        let cb_cs = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 114, 30, 246, 220, IDC_CODETABLE);
         let mut cs_idx = 0;
         for (i, &(cid, name)) in TYPING_CHARSETS.iter().enumerate() {
             cb_add(cb_cs, name);
@@ -318,8 +329,8 @@ pub fn show_config_dialog() {
         }
         SendMessageW(cb_cs, CB_SETCURSEL, cs_idx, 0);
 
-        mk_ctrl(hwnd, font, "STATIC", if vi { "Kiểu gõ:" } else { "Input method:" }, SS_LEFT, 0, 22, 62, 92, 20, 0);
-        let cb_im = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 118, 58, 170, 160, IDC_INPUTMETHOD);
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Kiểu gõ:" } else { "Input method:" }, SS_LEFT, 0, 22, 62, 90, 20, 0);
+        let cb_im = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 114, 58, 210, 160, IDC_INPUTMETHOD);
         let mut im_idx = 0;
         for (i, &(mid, name)) in INPUT_METHODS.iter().enumerate() {
             cb_add(cb_im, name);
@@ -328,47 +339,68 @@ pub fn show_config_dialog() {
             }
         }
         SendMessageW(cb_im, CB_SETCURSEL, im_idx, 0);
-        mk_ctrl(hwnd, font, "BUTTON", "...", BS_PUSHBUTTON | WS_TABSTOP, 0, 294, 58, 30, 23, IDC_KEYMAP_BTN);
+        mk_ctrl(hwnd, font, "BUTTON", "...", BS_PUSHBUTTON | WS_TABSTOP, 0, 330, 58, 30, 23, IDC_KEYMAP_BTN);
 
-        mk_ctrl(hwnd, font, "STATIC", if vi { "Phím chuyển:" } else { "Switch key:" }, SS_LEFT, 0, 22, 90, 92, 20, 0);
-        mk_ctrl(hwnd, font, "BUTTON", "CTRL + SHIFT", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, 118, 88, 108, 20, IDC_SW_CTRLSHIFT);
-        mk_ctrl(hwnd, font, "BUTTON", "ALT + Z", BS_AUTORADIOBUTTON | WS_TABSTOP, 0, 234, 88, 84, 20, IDC_SW_ALTZ);
-        set_chk(hwnd, IDC_SW_CTRLSHIFT, pref.switch_key == 0);
-        set_chk(hwnd, IDC_SW_ALTZ, pref.switch_key != 0);
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Phím chuyển:" } else { "Switch key:" }, SS_LEFT, 0, 22, 90, 90, 20, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "Ctrl", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 114, 88, 44, 20, IDC_SW_CTRL);
+        mk_ctrl(hwnd, font, "BUTTON", "Shift", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 160, 88, 48, 20, IDC_SW_SHIFT);
+        mk_ctrl(hwnd, font, "BUTTON", "Alt", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 210, 88, 38, 20, IDC_SW_ALT);
+        mk_ctrl(hwnd, font, "BUTTON", "Win", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 250, 88, 44, 20, IDC_SW_WIN);
+        let key_edit = mk_ctrl(
+            hwnd,
+            font,
+            "EDIT",
+            &SwitchHotkey::vk_to_label(pref.switch_hotkey.key_vk),
+            ES_CENTER | ES_AUTOHSCROLL | WS_TABSTOP,
+            WS_EX_CLIENTEDGE,
+            296,
+            87,
+            64,
+            22,
+            IDC_SW_KEY,
+        );
+        if !key_edit.is_null() {
+            let orig = SetWindowLongPtrW(key_edit, GWLP_WNDPROC, hotkey_edit_proc as *const () as isize);
+            ui_lock().lock().unwrap().orig_hotkey_edit_proc = orig;
+        }
+        set_chk(hwnd, IDC_SW_CTRL, pref.switch_hotkey.ctrl);
+        set_chk(hwnd, IDC_SW_SHIFT, pref.switch_hotkey.shift);
+        set_chk(hwnd, IDC_SW_ALT, pref.switch_hotkey.alt);
+        set_chk(hwnd, IDC_SW_WIN, pref.switch_hotkey.win);
 
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 352, 16, 104, 26, IDC_CLOSE);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 352, 50, 104, 26, IDC_EXIT);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thu nhỏ" } else { "Contract" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 352, 84, 104, 26, IDC_EXPAND);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 384, 50, 104, 26, IDC_EXIT);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thu nhỏ" } else { "Contract" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND);
 
         // Advanced options group
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn nâng cao" } else { "Advanced options" }, BS_GROUPBOX, 0, 12, 128, 444, 116, 0);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép đặt dấu tự do" } else { "Allow typing with more freedom" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 150, 212, 20, IDC_FREE_MARKING);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đặt dấu oà, uý (thay vì òa, úy)" } else { "Use oa`, uy' (instead of o`a, u'y)" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 174, 212, 20, IDC_MODERN_STYLE);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Luôn sử dụng clipboard cho unicode" } else { "Always use clipboard for unicode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 198, 212, 20, IDC_UNI_CLIP);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn nâng cao" } else { "Advanced options" }, BS_GROUPBOX, 0, 12, 128, 476, 116, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép đặt dấu tự do" } else { "Allow typing with more freedom" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 150, 220, 20, IDC_FREE_MARKING);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đặt dấu oà, uý (thay vì òa, úy)" } else { "Use oa`, uy' (instead of o`a, u'y)" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 174, 220, 20, IDC_MODERN_STYLE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Luôn sử dụng clipboard cho unicode" } else { "Always use clipboard for unicode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 198, 220, 20, IDC_UNI_CLIP);
 
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật kiểm tra chính tả" } else { "Enable spell check" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 150, 206, 20, IDC_SPELL_CHECK);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tự động khôi phục từ sai" } else { "Auto restore keys for invalid words" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 174, 206, 20, IDC_AUTO_RESTORE);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thông báo khi bật/tắt tiếng Việt" } else { "Show task notification" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 198, 206, 20, IDC_NOTIFICATION);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 220, 206, 20, IDC_SOUND_SWITCH);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật kiểm tra chính tả" } else { "Enable spell check" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 256, 150, 222, 20, IDC_SPELL_CHECK);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tự động khôi phục từ sai" } else { "Auto restore keys for invalid words" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 256, 174, 222, 20, IDC_AUTO_RESTORE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thông báo khi bật/tắt tiếng Việt" } else { "Show task notification" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 256, 198, 222, 20, IDC_NOTIFICATION);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
 
         // Macro group
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX, 0, 12, 250, 218, 98, 0);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 272, 198, 20, IDC_MACRO_EN);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 294, 198, 20, IDC_ALWAYS_MACRO);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX, 0, 12, 250, 234, 98, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
         mk_ctrl(hwnd, font, "BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN);
 
         // System group
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX, 0, 238, 250, 218, 98, 0);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 270, 200, 18, IDC_SHOW_DLG);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 289, 200, 18, IDC_AUTO_START);
-        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 308, 200, 18, IDC_PER_APP);
-        mk_ctrl(hwnd, font, "BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 327, 200, 18, IDC_VIET_GUI);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX, 0, 254, 250, 234, 98, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 264, 270, 216, 18, IDC_SHOW_DLG);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 264, 289, 216, 18, IDC_AUTO_START);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 264, 308, 216, 18, IDC_PER_APP);
+        mk_ctrl(hwnd, font, "BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 264, 327, 216, 18, IDC_VIET_GUI);
 
         // Bottom row
         mk_ctrl(hwnd, font, "BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 12, 360, 96, 28, IDC_HELP);
         mk_ctrl(hwnd, font, "BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 118, 360, 96, 28, IDC_ABOUT);
         mk_ctrl(hwnd, font, "BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 224, 360, 96, 28, IDC_DEFAULT);
-        mk_ctrl(hwnd, font, "STATIC", "https://www.unikey.org", SS_LEFT, 0, 332, 366, 130, 20, 0);
+        mk_ctrl(hwnd, font, "STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 366, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -392,6 +424,57 @@ pub fn show_config_dialog() {
     ui.expanded = true;
 }
 
+unsafe extern "system" fn hotkey_edit_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
+    let (orig, parent) = {
+        let ui = ui_lock().lock().unwrap();
+        (ui.orig_hotkey_edit_proc, ui.hwnd_config)
+    };
+    match msg {
+        WM_GETDLGCODE => {
+            if lp != 0 {
+                let m = unsafe { *(lp as *const MSG) };
+                if m.message == WM_KEYDOWN && m.wParam == VK_TAB as WPARAM {
+                    return 0;
+                }
+            }
+            return DLGC_WANTALLKEYS;
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wp as i32;
+            if SwitchHotkey::is_modifier_vk(vk) || vk == VK_PACKET || vk == VK_TAB {
+                return 0;
+            }
+            let new_vk = if matches!(vk, VK_BACK | VK_DELETE | VK_ESCAPE) {
+                0
+            } else if (1..=0xFE).contains(&vk) {
+                vk as u32
+            } else {
+                return 0;
+            };
+            ui_lock().lock().unwrap().hotkey_key_vk = new_vk;
+            unsafe {
+                set_window_text(hwnd, &SwitchHotkey::vk_to_label(new_vk));
+                if !parent.is_null() {
+                    apply_config_from_hwnd(parent);
+                }
+            }
+            return 0;
+        }
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR | WM_PASTE | WM_CUT => return 0,
+        _ => {}
+    }
+    if orig != 0 {
+        unsafe { CallWindowProcW(orig, hwnd, msg, wp, lp) }
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+}
+
 unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     let mut pref = hooks::get_pref_snapshot();
     let cs_sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_CODETABLE), CB_GETCURSEL, 0, 0) } as usize;
@@ -402,7 +485,15 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     if let Some(&(mid, _)) = INPUT_METHODS.get(im_sel) {
         pref.input_method = mid as i32;
     }
-    pref.switch_key = if unsafe { get_chk(hwnd, IDC_SW_ALTZ) } { 1 } else { 0 };
+    let key_vk = ui_lock().lock().unwrap().hotkey_key_vk;
+    pref.switch_hotkey = SwitchHotkey {
+        ctrl: unsafe { get_chk(hwnd, IDC_SW_CTRL) },
+        shift: unsafe { get_chk(hwnd, IDC_SW_SHIFT) },
+        alt: unsafe { get_chk(hwnd, IDC_SW_ALT) },
+        win: unsafe { get_chk(hwnd, IDC_SW_WIN) },
+        key_vk,
+    };
+    pref.switch_hotkey.validate();
     pref.free_marking = unsafe { get_chk(hwnd, IDC_FREE_MARKING) };
     pref.modern_style = unsafe { get_chk(hwnd, IDC_MODERN_STYLE) };
     pref.use_unicode_clipboard = unsafe { get_chk(hwnd, IDC_UNI_CLIP) };
@@ -451,7 +542,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp:
                     };
                     let new_h = if expanded { 440 } else { 166 };
                     unsafe {
-                        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, 480, new_h, SWP_NOMOVE | SWP_NOZORDER);
+                        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, 512, new_h, SWP_NOMOVE | SWP_NOZORDER);
                         set_window_text(
                             GetDlgItem_shim(hwnd, IDC_EXPAND),
                             if expanded {
@@ -517,7 +608,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp:
                     show_config_dialog();
                     return 0;
                 }
-                IDC_SW_CTRLSHIFT | IDC_SW_ALTZ | IDC_FREE_MARKING | IDC_MODERN_STYLE
+                IDC_SW_CTRL | IDC_SW_SHIFT | IDC_SW_ALT | IDC_SW_WIN
+                | IDC_FREE_MARKING | IDC_MODERN_STYLE
                 | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_SOUND_SWITCH
                 | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_AUTO_START | IDC_PER_APP => {
                     unsafe { apply_config_from_hwnd(hwnd) };
@@ -532,7 +624,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp:
             return 0;
         }
         WM_DESTROY => {
-            ui_lock().lock().unwrap().hwnd_config = ptr::null_mut();
+            let mut ui = ui_lock().lock().unwrap();
+            ui.hwnd_config = ptr::null_mut();
+            ui.orig_hotkey_edit_proc = 0;
             return 0;
         }
         _ => {}
