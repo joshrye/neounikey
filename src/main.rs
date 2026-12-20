@@ -141,9 +141,16 @@ mod app {
             WM_APP_TRAY => {
                 let mouse_msg = (lp & 0xFFFF) as UINT;
                 match mouse_msg {
-                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    WM_LBUTTONDOWN => {
                         let new_mode = hooks::toggle_vietnamese_mode();
-                        notify_mode_switch(new_mode);
+                        refresh_tray(new_mode);
+                    }
+                    WM_LBUTTONDBLCLK => {
+                        let new_mode = hooks::toggle_vietnamese_mode();
+                        refresh_tray(new_mode);
+                        unsafe {
+                            PostMessageW(hwnd, WM_COMMAND, tray::IDM_CONFIG, 0);
+                        }
                     }
                     WM_RBUTTONUP => {
                         let pref = hooks::get_pref_snapshot();

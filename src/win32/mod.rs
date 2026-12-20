@@ -605,6 +605,7 @@ unsafe extern "system" {
     pub fn CreatePopupMenu() -> HMENU;
     pub fn DestroyMenu(hMenu: HMENU) -> BOOL;
     pub fn AppendMenuW(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpNewItem: LPCWSTR) -> BOOL;
+    pub fn SetMenuDefaultItem(hMenu: HMENU, uItem: UINT, fByPos: UINT) -> BOOL;
     pub fn TrackPopupMenu(
         hMenu: HMENU,
         uFlags: UINT,

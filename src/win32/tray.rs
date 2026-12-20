@@ -245,6 +245,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(menu, MF_STRING, IDM_CONFIG, if vi { "Bảng điều khiển...[CS+F5]" } else { "Configuration...[CS+F5]" });
         add(menu, MF_STRING, IDM_EXIT, if vi { "Kết thúc" } else { "Exit" });
+        SetMenuDefaultItem(menu, IDM_CONFIG as UINT, 0);
 
         let mut pt = POINT::default();
         GetCursorPos(&mut pt);
