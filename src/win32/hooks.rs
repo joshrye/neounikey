@@ -1006,7 +1006,8 @@ unsafe extern "system" fn win_event_proc(
     }
     if let Some(hwnd) = notify {
         if !hwnd.is_null() {
-            unsafe { PostMessageW(hwnd, WM_APP_SWITCH_NOTIFY, 0, 0) };
+            // wParam = 1 suppresses switch sound for automatic per-app window switches.
+            unsafe { PostMessageW(hwnd, WM_APP_SWITCH_NOTIFY, 1, 0) };
         }
     }
 }

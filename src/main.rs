@@ -46,10 +46,11 @@ mod app {
         ms.tray_exists = true;
     }
 
-    fn notify_mode_switch(vietnamese: bool) {
+    fn notify_mode_switch(vietnamese: bool, silent: bool) {
         let pref = hooks::get_pref_snapshot();
         refresh_tray(vietnamese);
         let hwnd = main_state().lock().unwrap().hwnd;
+        let play_sound = pref.sound_on_switch && !silent;
         if pref.notification {
             let msg = if pref.viet_gui {
                 if vietnamese { "Chế độ gõ tiếng Việt" } else { "Chế độ gõ tiếng Anh" }
@@ -58,8 +59,8 @@ mod app {
             } else {
                 "English mode ON"
             };
-            tray::show_balloon(hwnd, "NeoUnikey", msg, !pref.sound_on_switch);
-        } else if pref.sound_on_switch {
+            tray::show_balloon(hwnd, "NeoUnikey", msg, !play_sound);
+        } else if play_sound {
             unsafe { MessageBeep(0) };
         }
     }
@@ -177,7 +178,7 @@ mod app {
                 return 0;
             }
             WM_APP_SWITCH_NOTIFY => {
-                notify_mode_switch(hooks::is_vietnamese_mode());
+                notify_mode_switch(hooks::is_vietnamese_mode(), wp != 0);
                 return 0;
             }
             WM_COMMAND => {
