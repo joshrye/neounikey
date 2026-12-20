@@ -416,23 +416,31 @@ impl UkEngine {
             {
                 let sym = self.buf[p].vn_sym;
                 if is_vowel_sym(sym) {
-                    self.buf[p].form = form::VOW1;
-                    self.buf[p].v_offset = 0;
-                    self.buf[p].seq_id = lookup_vowel_seq(sym, -1, -1);
-                    self.buf[p].c1_offset = -1;
-                    self.buf[p].c2_offset = -1;
+                    let vseq = lookup_vowel_seq(sym, -1, -1);
+                    if vseq != -1 {
+                        self.buf[p].form = form::VOW1;
+                        self.buf[p].v_offset = 0;
+                        self.buf[p].seq_id = vseq;
+                        self.buf[p].c1_offset = -1;
+                        self.buf[p].c2_offset = -1;
+                    }
                 } else {
-                    self.buf[p].form = form::CON1;
-                    self.buf[p].c1_offset = 0;
-                    self.buf[p].v_offset = -1;
-                    self.buf[p].c2_offset = -1;
-                    self.buf[p].seq_id = lookup_con_seq(sym, -1, -1);
+                    let cseq = lookup_con_seq(sym, -1, -1);
+                    if cseq != -1 {
+                        self.buf[p].form = form::CON1;
+                        self.buf[p].c1_offset = 0;
+                        self.buf[p].v_offset = -1;
+                        self.buf[p].c2_offset = -1;
+                        self.buf[p].seq_id = cseq;
+                    }
                 }
-                if e.ev_type == ev::NORMAL && is_alpha_code(self.buf[p].key_code) {
-                    final_mod = false;
-                } else {
-                    self.mark_change(self.pos);
-                    final_mod = true;
+                if self.buf[p].form != form::NON_VN {
+                    if e.ev_type == ev::NORMAL && is_alpha_code(self.buf[p].key_code) {
+                        final_mod = false;
+                    } else {
+                        self.mark_change(self.pos);
+                        final_mod = true;
+                    }
                 }
             }
         }
@@ -490,7 +498,7 @@ impl UkEngine {
         let cur_form = self.buf[p].form;
         if self.pos == 0
             || cur_form <= form::CON1
-            || matches!(self.buf[p - 1].form, form::CON1 | form::CON_END1 | form::CON_END2)
+            || !matches!(self.buf[p - 1].form, form::VOW1 | form::VOW2)
         {
             self.pos -= 1;
             self.pop_history();
@@ -508,11 +516,51 @@ impl UkEngine {
         }
 
         let v_idx = self.pos - self.buf[p].v_offset;
-        let v_seq = self.buf[v_idx as usize].seq_id;
+        let v_seq = if v_idx >= 0 && (v_idx as usize) < MAX_BUF_SIZE {
+            self.buf[v_idx as usize].seq_id
+        } else {
+            -1
+        };
+        let prev_seq = self.buf[p - 1].seq_id;
+        if !(0..VOWEL_SEQ_COUNT as i32).contains(&v_seq)
+            || !(0..VOWEL_SEQ_COUNT as i32).contains(&prev_seq)
+        {
+            self.pos -= 1;
+            self.pop_history();
+            let (bs, bytes) = if self.options.full_replace_mode {
+                (0, self.encode_range(0, self.pos))
+            } else {
+                (self.pending_backspaces, Vec::new())
+            };
+            return EngineOutput {
+                modified: bs > 1,
+                backspaces: bs,
+                bytes,
+                raw_output: false,
+            };
+        }
         let v_start = v_idx - VOWEL_SEQS[v_seq as usize].len + 1;
         let old_tone_pos = v_start + self.get_tone_pos(v_seq, v_idx == self.pos);
-        let new_tone_pos =
-            v_start + self.get_tone_pos(self.buf[p - 1].seq_id, true);
+        let new_tone_pos = v_start + self.get_tone_pos(prev_seq, true);
+        if old_tone_pos < 0
+            || new_tone_pos < 0
+            || (old_tone_pos as usize) >= MAX_BUF_SIZE
+            || (new_tone_pos as usize) >= MAX_BUF_SIZE
+        {
+            self.pos -= 1;
+            self.pop_history();
+            let (bs, bytes) = if self.options.full_replace_mode {
+                (0, self.encode_range(0, self.pos))
+            } else {
+                (self.pending_backspaces, Vec::new())
+            };
+            return EngineOutput {
+                modified: bs > 1,
+                backspaces: bs,
+                bytes,
+                raw_output: false,
+            };
+        }
         let tone = self.buf[old_tone_pos as usize].tone;
 
         if tone == 0
@@ -641,6 +689,7 @@ impl UkEngine {
             }
             if cut == self.pos {
                 self.pos = -1;
+                self.hist_pos = -1;
             } else {
                 let start = (cut + 1) as usize;
                 let count = (self.pos - cut) as usize;
@@ -827,6 +876,9 @@ impl UkEngine {
         if sym != -1 && (sym & 1) == 0 {
             sym += 1;
         }
+        if sym < 0 || (sym as usize) >= VN_ALPHA_COUNT {
+            return false;
+        }
         let base = VN_TO_BASE_NO_TONE[sym as usize];
         let caps = i32::from(sym != e.vn_sym);
         let tone = (sym - base) / 2;
@@ -844,11 +896,14 @@ impl UkEngine {
         };
 
         if p == 0 || !self.options.viet_mode {
-            self.buf[p].form = form::CON1;
-            self.buf[p].c1_offset = 0;
-            self.buf[p].v_offset = -1;
-            self.buf[p].c2_offset = -1;
-            self.buf[p].seq_id = lookup_con_seq(base, -1, -1);
+            let cseq = lookup_con_seq(base, -1, -1);
+            if cseq != -1 {
+                self.buf[p].form = form::CON1;
+                self.buf[p].c1_offset = 0;
+                self.buf[p].v_offset = -1;
+                self.buf[p].c2_offset = -1;
+                self.buf[p].seq_id = cseq;
+            }
             if self.options.viet_mode && self.options.charset == CharsetId::UnicodeCString {
                 self.mark_change(self.pos);
                 return true;
@@ -862,11 +917,14 @@ impl UkEngine {
                 self.buf[p].form = form::NON_VN;
             }
             form::SEPARATOR => {
-                self.buf[p].form = form::CON1;
-                self.buf[p].c1_offset = 0;
-                self.buf[p].v_offset = -1;
-                self.buf[p].c2_offset = -1;
-                self.buf[p].seq_id = lookup_con_seq(base, -1, -1);
+                let cseq = lookup_con_seq(base, -1, -1);
+                if cseq != -1 {
+                    self.buf[p].form = form::CON1;
+                    self.buf[p].c1_offset = 0;
+                    self.buf[p].v_offset = -1;
+                    self.buf[p].c2_offset = -1;
+                    self.buf[p].seq_id = cseq;
+                }
                 if self.options.charset == CharsetId::UnicodeCString {
                     self.mark_change(self.pos);
                     return true;
@@ -874,92 +932,101 @@ impl UkEngine {
                 return false;
             }
             form::CON1 | form::CON_END1 | form::CON_END2 => {
-                if self.options.extra_consonant_shortcuts {
-                    if prev.form == form::CON1 {
-                        let cs = &CON_SEQS[prev.seq_id as usize];
-                        if cs.suffix_sym != -1 && cs.c[0] == base {
+                if !(0..CON_SEQ_COUNT as i32).contains(&prev.seq_id) {
+                    self.buf[p].form = form::NON_VN;
+                } else {
+                    if self.options.extra_consonant_shortcuts {
+                        if prev.form == form::CON1 {
+                            let cs = &CON_SEQS[prev.seq_id as usize];
+                            if cs.suffix_sym != -1 && cs.c[0] == base {
+                                self.pos -= 1;
+                                let mut ne = e;
+                                ne.vn_sym = if caps != 0 {
+                                    cs.suffix_sym - 1
+                                } else {
+                                    cs.suffix_sym
+                                };
+                                self.append_consonant(ne);
+                                return true;
+                            }
+                        }
+                        if (prev.form == form::CON_END1 || prev.form == form::CON_END2)
+                            && prev.v_offset >= 0
+                            && (p as i32 - 1 - prev.v_offset) >= 0
+                            && ((prev.seq_id == 15
+                                && base == 95
+                                && valid_vowel_c2(
+                                    self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id,
+                                    16,
+                                ))
+                                || (prev.seq_id == 1
+                                    && base == 39
+                                    && valid_vowel_c2(
+                                        self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id,
+                                        2,
+                                    )))
+                        {
                             self.pos -= 1;
                             let mut ne = e;
-                            ne.vn_sym = if caps != 0 {
-                                cs.suffix_sym - 1
-                            } else {
-                                cs.suffix_sym
-                            };
+                            let suf = CON_SEQS[prev.seq_id as usize].suffix_sym;
+                            ne.vn_sym = if caps != 0 { suf - 1 } else { suf };
                             self.append_consonant(ne);
                             return true;
                         }
-                    }
-                    if (prev.form == form::CON_END1 || prev.form == form::CON_END2)
-                        && ((prev.seq_id == 15 && base == 95
-                            && valid_vowel_c2(
-                                self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id,
-                                16,
-                            ))
-                            || (prev.seq_id == 1
-                                && base == 39
-                                && valid_vowel_c2(
-                                    self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id,
-                                    2,
-                                )))
-                    {
-                        self.pos -= 1;
-                        let mut ne = e;
-                        let suf = CON_SEQS[prev.seq_id as usize].suffix_sym;
-                        ne.vn_sym = if caps != 0 { suf - 1 } else { suf };
-                        self.append_consonant(ne);
-                        return true;
-                    }
-                    if CON_SEQS[prev.seq_id as usize].len == 2 && self.hist_pos >= 1 {
-                        let h1 = to_lower_code(self.hist[self.hist_pos as usize - 1].event.key_code);
-                        let h2 = to_lower_code(self.hist[self.hist_pos as usize].event.key_code);
-                        if h1 == h2 && h2 == to_lower_code(e.key_code) {
-                            self.pos -= 1;
-                            let np = self.pos as usize;
-                            self.buf[np].form = form::NON_VN;
-                            self.buf[np].vn_sym = self.buf[np - 1].vn_sym;
-                            self.buf[np].c1_offset = -1;
-                            self.buf[np].v_offset = -1;
-                            self.d_state = 0;
-                            self.mark_change(self.pos);
-                            return true;
+                        if CON_SEQS[prev.seq_id as usize].len == 2 && self.hist_pos >= 1 {
+                            let h1 = to_lower_code(self.hist[self.hist_pos as usize - 1].event.key_code);
+                            let h2 = to_lower_code(self.hist[self.hist_pos as usize].event.key_code);
+                            if h1 == h2 && h2 == to_lower_code(e.key_code) {
+                                self.pos -= 1;
+                                let np = self.pos as usize;
+                                self.buf[np].form = form::NON_VN;
+                                if np > 0 {
+                                    self.buf[np].vn_sym = self.buf[np - 1].vn_sym;
+                                }
+                                self.buf[np].c1_offset = -1;
+                                self.buf[np].v_offset = -1;
+                                self.d_state = 0;
+                                self.mark_change(self.pos);
+                                return true;
+                            }
                         }
                     }
-                }
 
-                let cs = &CON_SEQS[prev.seq_id as usize];
-                let new_cseq = match cs.len {
-                    1 => lookup_con_seq(cs.c[0], base, -1),
-                    2 => lookup_con_seq(cs.c[0], cs.c[1], base),
-                    _ => -1,
-                };
-                if new_cseq != -1 && (prev.form == form::CON1 || {
-                    let c1 = if prev.c1_offset != -1 {
-                        self.buf[(p as i32 - 1 - prev.c1_offset) as usize].seq_id
-                    } else {
-                        -1
+                    let cs = &CON_SEQS[prev.seq_id as usize];
+                    let new_cseq = match cs.len {
+                        1 => lookup_con_seq(cs.c[0], base, -1),
+                        2 => lookup_con_seq(cs.c[0], cs.c[1], base),
+                        _ => -1,
                     };
-                    let vseq = self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id;
-                    valid_c1_vowel_c2(c1, vseq, new_cseq)
-                }) {
-                    if prev.form == form::CON1 {
-                        self.buf[p].form = form::CON1;
-                        self.buf[p].c1_offset = 0;
-                        self.buf[p].v_offset = -1;
-                        self.buf[p].c2_offset = -1;
-                        self.buf[p].seq_id = new_cseq;
-                    } else {
-                        self.buf[p].form = prev.form;
-                        self.buf[p].c1_offset = if prev.form == form::CON_END1 {
-                            -1
+                    if new_cseq != -1 && (prev.form == form::CON1 || {
+                        let c1 = if prev.c1_offset != -1 {
+                            self.buf[(p as i32 - 1 - prev.c1_offset) as usize].seq_id
                         } else {
-                            prev.c1_offset + 1
+                            -1
                         };
-                        self.buf[p].v_offset = prev.v_offset + 1;
-                        self.buf[p].c2_offset = 0;
-                        self.buf[p].seq_id = new_cseq;
+                        let vseq = self.buf[(p as i32 - 1 - prev.v_offset) as usize].seq_id;
+                        valid_c1_vowel_c2(c1, vseq, new_cseq)
+                    }) {
+                        if prev.form == form::CON1 {
+                            self.buf[p].form = form::CON1;
+                            self.buf[p].c1_offset = 0;
+                            self.buf[p].v_offset = -1;
+                            self.buf[p].c2_offset = -1;
+                            self.buf[p].seq_id = new_cseq;
+                        } else {
+                            self.buf[p].form = prev.form;
+                            self.buf[p].c1_offset = if prev.form == form::CON_END1 {
+                                -1
+                            } else {
+                                prev.c1_offset + 1
+                            };
+                            self.buf[p].v_offset = prev.v_offset + 1;
+                            self.buf[p].c2_offset = 0;
+                            self.buf[p].seq_id = new_cseq;
+                        }
+                    } else {
+                        self.buf[p].form = form::NON_VN;
                     }
-                } else {
-                    self.buf[p].form = form::NON_VN;
                 }
             }
             form::VOW1 | form::VOW2 => {
@@ -1041,6 +1108,9 @@ impl UkEngine {
         if sym != -1 && (sym & 1) == 0 {
             sym += 1;
         }
+        if sym < 0 || (sym as usize) >= VN_ALPHA_COUNT {
+            return false;
+        }
         let base = VN_TO_BASE_NO_TONE[sym as usize];
         let caps = i32::from(sym != e.vn_sym);
         let tone = (sym - base) / 2;
@@ -1058,9 +1128,12 @@ impl UkEngine {
         };
 
         if p == 0 || !self.options.viet_mode {
-            self.buf[p].form = form::VOW1;
-            self.buf[p].v_offset = 0;
-            self.buf[p].seq_id = lookup_vowel_seq(base, -1, -1);
+            let vseq = lookup_vowel_seq(base, -1, -1);
+            if vseq != -1 {
+                self.buf[p].form = form::VOW1;
+                self.buf[p].v_offset = 0;
+                self.buf[p].seq_id = vseq;
+            }
             if self.options.viet_mode
                 && (self.options.charset == CharsetId::UnicodeCString || !is_alpha_code(e.key_code))
             {
@@ -1076,9 +1149,12 @@ impl UkEngine {
                 self.buf[p].form = form::NON_VN;
             }
             form::SEPARATOR => {
-                self.buf[p].form = form::VOW1;
-                self.buf[p].v_offset = 0;
-                self.buf[p].seq_id = lookup_vowel_seq(base, -1, -1);
+                let vseq = lookup_vowel_seq(base, -1, -1);
+                if vseq != -1 {
+                    self.buf[p].form = form::VOW1;
+                    self.buf[p].v_offset = 0;
+                    self.buf[p].seq_id = vseq;
+                }
             }
             form::CON1 => {
                 let vseq = lookup_vowel_seq(base, -1, -1);
@@ -1756,31 +1832,48 @@ impl UkEngine {
         if self.pos >= 0 {
             let prev = self.buf[self.pos as usize];
             if prev.vn_sym == e.vn_sym || (prev.caps != 0 && prev.vn_sym - 1 == e.vn_sym) {
-                if self.buf[self.pos as usize].form == form::CON1 {
+                if !matches!(prev.form, form::VOW1 | form::VOW2) || prev.v_offset < 0 {
                     self.mark_change(self.pos);
                     self.pos -= 1;
                 } else {
                     let v_idx = self.pos - prev.v_offset;
-                    let v_seq = self.buf[v_idx as usize].seq_id;
-                    let v_start = v_idx - VOWEL_SEQS[v_seq as usize].len + 1;
-                    let old_tp = (v_start + self.get_tone_pos(v_seq, v_idx == self.pos)) as usize;
-                    let old_tone = self.buf[old_tp].tone;
-                    self.mark_change(self.pos);
-                    self.pos -= 1;
-                    if old_tone != 0
-                        && self.pos >= 0
-                        && matches!(
-                            self.buf[self.pos as usize].form,
-                            form::VOW1 | form::VOW2
-                        )
-                    {
-                        let nseq = self.buf[self.pos as usize].seq_id;
-                        let new_tp = (v_start + self.get_tone_pos(nseq, true)) as usize;
-                        if new_tp != old_tp {
-                            self.mark_change(new_tp as i32);
-                            self.buf[new_tp].tone = old_tone;
-                            self.mark_change(old_tp as i32);
-                            self.buf[old_tp].tone = 0;
+                    let v_seq = if v_idx >= 0 && (v_idx as usize) < MAX_BUF_SIZE {
+                        self.buf[v_idx as usize].seq_id
+                    } else {
+                        -1
+                    };
+                    if !(0..VOWEL_SEQ_COUNT as i32).contains(&v_seq) {
+                        self.mark_change(self.pos);
+                        self.pos -= 1;
+                    } else {
+                        let v_start = v_idx - VOWEL_SEQS[v_seq as usize].len + 1;
+                        let old_tp_i = v_start + self.get_tone_pos(v_seq, v_idx == self.pos);
+                        let old_tp = old_tp_i as usize;
+                        let old_tone = if old_tp_i >= 0 && old_tp < MAX_BUF_SIZE {
+                            self.buf[old_tp].tone
+                        } else {
+                            0
+                        };
+                        self.mark_change(self.pos);
+                        self.pos -= 1;
+                        if old_tone != 0
+                            && self.pos >= 0
+                            && matches!(
+                                self.buf[self.pos as usize].form,
+                                form::VOW1 | form::VOW2
+                            )
+                        {
+                            let nseq = self.buf[self.pos as usize].seq_id;
+                            if (0..VOWEL_SEQ_COUNT as i32).contains(&nseq) {
+                                let new_tp_i = v_start + self.get_tone_pos(nseq, true);
+                                let new_tp = new_tp_i as usize;
+                                if new_tp_i >= 0 && new_tp < MAX_BUF_SIZE && new_tp != old_tp {
+                                    self.mark_change(new_tp_i);
+                                    self.buf[new_tp].tone = old_tone;
+                                    self.mark_change(old_tp_i);
+                                    self.buf[old_tp].tone = 0;
+                                }
+                            }
                         }
                     }
                 }

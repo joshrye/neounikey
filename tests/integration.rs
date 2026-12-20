@@ -571,3 +571,95 @@ fn toolkit_swap_charset_handles_unicode_and_composite() {
     assert_eq!(swap_charset_indices(INPUT_CHARSETS.len(), 0, false), None);
     assert_eq!(swap_charset_indices(0, OUTPUT_CHARSETS.len(), true), None);
 }
+
+#[test]
+fn engine_handles_edge_case_backspaces_non_vn_consonants_and_map_char_without_panicking() {
+    // Regression: <separator><vowel><Backspace> used to panic at VOWEL_SEQS[usize::MAX]
+    // in get_tone_pos via process_backspace.
+    for im in [InputMethodId::SimpleTelex, InputMethodId::Telex, InputMethodId::Vni] {
+        for sep in [" ", ",", ".", "/", "'"] {
+            for v in ["a", "e", "i", "o", "u", "y"] {
+                let mut e = UkEngine::new();
+                e.set_input_method(im);
+                let seq = format!("{sep}{v}\x08");
+                assert_eq!(type_seq(&mut e, &seq), sep, "im={im:?} seq={seq:?}");
+            }
+        }
+    }
+
+    // Regression: z/f/j/w followed by another consonant used to panic at CON_SEQS[usize::MAX].
+    for im in [
+        InputMethodId::SimpleTelex,
+        InputMethodId::Telex,
+        InputMethodId::Vni,
+        InputMethodId::Viqr,
+        InputMethodId::MicrosoftVi,
+    ] {
+        for spell in [true, false] {
+            for extra in [false, true] {
+                for seq in ["zp", "ZS", "zc", "IzK", "fp", "jp", "wp", "ddz", "zzp"] {
+                    let mut e = UkEngine::new();
+                    e.set_input_method(im);
+                    e.options.spell_check_enabled = spell;
+                    e.options.extra_consonant_shortcuts = extra;
+                    let _ = type_seq(&mut e, seq);
+                }
+            }
+        }
+    }
+
+    // Regression: map_char undo after non-VN entry used to compute v_idx = pos - (-1).
+    let mut msvi = UkEngine::new();
+    msvi.set_input_method(InputMethodId::MicrosoftVi);
+    msvi.options.extra_consonant_shortcuts = true;
+    for seq in ["đ0c", "đ0", "a11", "00"] {
+        msvi.reset();
+        let _ = type_seq(&mut msvi, seq);
+    }
+    let mut msvi2 = UkEngine::new();
+    msvi2.set_input_method(InputMethodId::MicrosoftVi);
+    msvi2.process(0x0111); // đ
+    msvi2.process(b'0' as i32);
+    msvi2.process(b'c' as i32);
+
+    // Fuzz smoke test across input methods, options, and long buffers (>128 chars).
+    let alpha = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[]{}'`;.,?~^+*()\\/- \r\n\t\x08";
+    let mut seed: u64 = 0x51e7_cafe_1234_5678;
+    let mut next_u64 = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for trial in 0..2000 {
+        let im = match trial % 5 {
+            0 => InputMethodId::SimpleTelex,
+            1 => InputMethodId::Telex,
+            2 => InputMethodId::Vni,
+            3 => InputMethodId::Viqr,
+            _ => InputMethodId::MicrosoftVi,
+        };
+        let mut e = UkEngine::new();
+        e.set_input_method(im);
+        e.options.free_marking = (trial & 1) == 0;
+        e.options.modern_style = (trial & 2) != 0;
+        e.options.spell_check_enabled = (trial & 4) == 0;
+        e.options.auto_non_vn_restore = (trial & 8) == 0;
+        e.options.extra_consonant_shortcuts = (trial & 16) != 0;
+        e.options.full_replace_mode = (trial & 31) == 0;
+        let len = if trial % 25 == 0 { 160 } else { 32 };
+        for _ in 0..len {
+            let r = next_u64();
+            if r % 64 == 0 {
+                let _ = e.restore_key_strokes();
+            } else {
+                let ch = alpha[(r as usize) % alpha.len()];
+                if ch == 0x08 {
+                    let _ = e.process_backspace();
+                } else {
+                    let _ = e.process(ch as i32);
+                }
+            }
+        }
+    }
+}

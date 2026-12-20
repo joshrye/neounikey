@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
@@ -20,6 +20,7 @@ use crate::win32::clipboard::set_clipboard_unicode;
 use crate::win32::*;
 
 const MAX_QUEUED_KEYS: usize = 128;
+const VK_NUMLOCK: i32 = 0x90;
 
 #[derive(Clone, Copy)]
 struct QueuedKey {
@@ -33,7 +34,7 @@ struct HookState {
     engine: UkEngine,
     pref: UserPref,
     process_states: ProcessStateStore,
-    exe_cache: HashMap<u32, bool>,
+    exe_cache: HashMap<u32, (String, bool)>,
 
     hooks_active: bool,
     is_injecting: bool,
@@ -52,6 +53,8 @@ struct HookState {
     shift_was_pressed: bool,
 
     // Active foreground window context
+    cached_fg: HWND,
+    cached_focus: HWND,
     fg_pid: u32,
     fg_tid: u32,
     fg_focus: HWND,
@@ -100,6 +103,8 @@ impl HookState {
             ctrl_was_pressed: false,
             shift_was_pressed: false,
             fg_pid: 0,
+            cached_fg: ptr::null_mut(),
+            cached_focus: ptr::null_mut(),
             fg_tid: 0,
             fg_focus: ptr::null_mut(),
             fg_active: ptr::null_mut(),
@@ -160,9 +165,9 @@ fn state_lock() -> &'static Mutex<HookState> {
 
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
-static KBD_HOOK: OnceLock<Mutex<usize>> = OnceLock::new();
-static MOUSE_HOOK: OnceLock<Mutex<usize>> = OnceLock::new();
-static WIN_EVENT_HOOK: OnceLock<Mutex<usize>> = OnceLock::new();
+static KBD_HOOK: AtomicUsize = AtomicUsize::new(0);
+static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
+static WIN_EVENT_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init_engine(hwnd_main: HWND, pref: &UserPref) {
     let mut st = state_lock().lock().unwrap();
@@ -233,9 +238,9 @@ pub fn start_hooks() -> JoinHandle<()> {
             0,
             WINEVENT_OUTOFCONTEXT,
         );
-        *KBD_HOOK.get_or_init(|| Mutex::new(0)).lock().unwrap() = kbd as usize;
-        *MOUSE_HOOK.get_or_init(|| Mutex::new(0)).lock().unwrap() = mouse as usize;
-        *WIN_EVENT_HOOK.get_or_init(|| Mutex::new(0)).lock().unwrap() = win_ev as usize;
+        KBD_HOOK.store(kbd as usize, Ordering::Release);
+        MOUSE_HOOK.store(mouse as usize, Ordering::Release);
+        WIN_EVENT_HOOK.store(win_ev as usize, Ordering::Release);
 
         if kbd.is_null() {
             msg_box(ptr::null_mut(), "Failed to set up keyboard hook", "Error", MB_ICONERROR);
@@ -300,52 +305,75 @@ fn query_exe_basename_upper(pid: u32) -> Option<String> {
     }
 }
 
-fn refresh_foreground(st: &mut HookState) {
-    st.fg_is_autocomplete = false;
-    st.fg_is_gdk = false;
-    st.fg_pid = 0;
-    st.fg_tid = 0;
-    st.fg_focus = ptr::null_mut();
-    st.fg_active = ptr::null_mut();
+fn is_autocomplete_quirk_exe(exe_upper: &str) -> bool {
+    AUTOCOMPLETE_QUIRK_APPS.iter().any(|&app| exe_upper.contains(app))
+}
 
+fn cache_pid_exe(st: &mut HookState, pid: u32, exe_upper: String) -> bool {
+    let is_quirk = is_autocomplete_quirk_exe(&exe_upper);
+    if st.exe_cache.len() > 256 {
+        st.exe_cache.clear();
+    }
+    st.exe_cache.insert(pid, (exe_upper, is_quirk));
+    is_quirk
+}
+
+fn refresh_foreground(st: &mut HookState) {
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_null() {
+            st.cached_fg = ptr::null_mut();
+            st.cached_focus = ptr::null_mut();
+            st.fg_is_autocomplete = false;
+            st.fg_is_gdk = false;
+            st.fg_pid = 0;
+            st.fg_tid = 0;
+            st.fg_focus = ptr::null_mut();
+            st.fg_active = ptr::null_mut();
             return;
         }
-        st.fg_focus = fg;
-        st.fg_active = fg;
         let mut pid: DWORD = 0;
         let tid = GetWindowThreadProcessId(fg, &mut pid);
-        st.fg_pid = pid;
-        st.fg_tid = tid;
         if tid == 0 {
+            st.cached_fg = fg;
+            st.cached_focus = ptr::null_mut();
+            st.fg_pid = pid;
+            st.fg_tid = 0;
+            st.fg_focus = fg;
+            st.fg_active = fg;
+            st.fg_is_autocomplete = false;
+            st.fg_is_gdk = false;
             return;
         }
         let mut gui = GUITHREADINFO::default();
-        if GetGUIThreadInfo(tid, &mut gui) != 0 {
-            st.fg_focus = gui.hwndFocus;
-            st.fg_active = gui.hwndActive;
+        let has_gui = GetGUIThreadInfo(tid, &mut gui) != 0;
+        let focus = if has_gui { gui.hwndFocus } else { fg };
+        if fg == st.cached_fg && focus == st.cached_focus && tid == st.fg_tid {
+            return;
+        }
+        st.cached_fg = fg;
+        st.cached_focus = focus;
+        st.fg_pid = pid;
+        st.fg_tid = tid;
+        st.fg_focus = focus;
+        st.fg_active = if has_gui { gui.hwndActive } else { fg };
+        st.fg_is_autocomplete = false;
+        st.fg_is_gdk = false;
+
+        if has_gui {
             let mut fpid: DWORD = 0;
-            if !gui.hwndFocus.is_null() && GetWindowThreadProcessId(gui.hwndFocus, &mut fpid) != 0 && fpid != 0 {
-                if let Some(&cached) = st.exe_cache.get(&fpid) {
-                    st.fg_is_autocomplete = cached;
+            if !focus.is_null() && GetWindowThreadProcessId(focus, &mut fpid) != 0 && fpid != 0 {
+                if let Some(&(_, cached_quirk)) = st.exe_cache.get(&fpid) {
+                    st.fg_is_autocomplete = cached_quirk;
                 } else {
-                    let is_quirk = query_exe_basename_upper(fpid)
-                        .map(|name| AUTOCOMPLETE_QUIRK_APPS.iter().any(|&app| name.contains(app)))
-                        .unwrap_or(false);
-                    if st.exe_cache.len() > 256 {
-                        st.exe_cache.clear();
-                    }
-                    st.exe_cache.insert(fpid, is_quirk);
-                    st.fg_is_autocomplete = is_quirk;
+                    let exe_upper = query_exe_basename_upper(fpid).unwrap_or_default();
+                    st.fg_is_autocomplete = cache_pid_exe(st, fpid, exe_upper);
                 }
             }
-            let mut cls = [0u8; 128];
-            let n = GetClassNameA(st.fg_focus, cls.as_mut_ptr(), 127);
-            if n > 0 {
-                let s = String::from_utf8_lossy(&cls[..n as usize]);
-                if s.len() >= 9 && s[..9].eq_ignore_ascii_case("gdkWindow") {
+            if !focus.is_null() {
+                let mut cls = [0u8; 128];
+                let n = GetClassNameA(focus, cls.as_mut_ptr(), 127);
+                if n >= 9 && cls[..9].eq_ignore_ascii_case(b"gdkWindow") {
                     st.fg_is_gdk = true;
                 }
             }
@@ -368,18 +396,115 @@ pub fn is_foreground_core_window() -> bool {
     name == "Windows.UI.Core.CoreWindow"
 }
 
-fn read_modifiers() -> (bool, bool, bool, bool, bool, bool, [u8; 256]) {
+struct KeyModifiersSnapshot {
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    lshift: bool,
+    rshift: bool,
+    win_down: bool,
+    caps: bool,
+    ks: [u8; 256],
+    ev_mods: Modifiers,
+}
+
+fn read_key_modifiers(vk: i32, is_up: bool) -> KeyModifiersSnapshot {
     unsafe {
-        GetKeyState(VK_SHIFT);
+        let down = |k: i32| (GetAsyncKeyState(k) as u16 & 0x8000) != 0;
+        let lctrl_raw = down(VK_LCONTROL);
+        let rctrl_raw = down(VK_RCONTROL);
+        let lshift_raw = down(VK_LSHIFT);
+        let rshift_raw = down(VK_RSHIFT);
+        let lalt_raw = down(VK_LMENU);
+        let ralt_raw = down(VK_RMENU);
+        let lwin_raw = down(VK_LWIN);
+        let rwin_raw = down(VK_RWIN);
+        let caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        let numlock = (GetKeyState(VK_NUMLOCK) & 1) != 0;
+
         let mut ks = [0u8; 256];
-        GetKeyboardState(ks.as_mut_ptr());
-        let shift = (ks[VK_SHIFT as usize] & 0x80) != 0;
-        let ctrl = (ks[VK_CONTROL as usize] & 0x80) != 0;
-        let alt = (ks[VK_MENU as usize] & 0x80) != 0;
-        let lshift = (ks[VK_LSHIFT as usize] & 0x80) != 0;
-        let rshift = (ks[VK_RSHIFT as usize] & 0x80) != 0;
-        let caps = (ks[VK_CAPITAL as usize] & 1) != 0;
-        (shift, ctrl, alt, lshift, rshift, caps, ks)
+        if lshift_raw {
+            ks[VK_LSHIFT as usize] = 0x80;
+        }
+        if rshift_raw {
+            ks[VK_RSHIFT as usize] = 0x80;
+        }
+        if lshift_raw || rshift_raw {
+            ks[VK_SHIFT as usize] = 0x80;
+        }
+        if lctrl_raw {
+            ks[VK_LCONTROL as usize] = 0x80;
+        }
+        if rctrl_raw {
+            ks[VK_RCONTROL as usize] = 0x80;
+        }
+        if lctrl_raw || rctrl_raw {
+            ks[VK_CONTROL as usize] = 0x80;
+        }
+        if lalt_raw {
+            ks[VK_LMENU as usize] = 0x80;
+        }
+        if ralt_raw {
+            ks[VK_RMENU as usize] = 0x80;
+        }
+        if lalt_raw || ralt_raw {
+            ks[VK_MENU as usize] = 0x80;
+        }
+        if caps {
+            ks[VK_CAPITAL as usize] = 0x01;
+        }
+        if numlock {
+            ks[VK_NUMLOCK as usize] = 0x01;
+        }
+
+        let mut lctrl = lctrl_raw;
+        let mut rctrl = rctrl_raw;
+        let mut lshift = lshift_raw;
+        let mut rshift = rshift_raw;
+        let mut lalt = lalt_raw;
+        let mut ralt = ralt_raw;
+        let mut lwin = lwin_raw;
+        let mut rwin = rwin_raw;
+        match vk {
+            VK_LCONTROL => lctrl = !is_up,
+            VK_RCONTROL => rctrl = !is_up,
+            VK_CONTROL => {
+                lctrl = !is_up;
+                rctrl = !is_up;
+            }
+            VK_LSHIFT => lshift = !is_up,
+            VK_RSHIFT => rshift = !is_up,
+            VK_SHIFT => {
+                lshift = !is_up;
+                rshift = !is_up;
+            }
+            VK_LMENU => lalt = !is_up,
+            VK_RMENU => ralt = !is_up,
+            VK_MENU => {
+                lalt = !is_up;
+                ralt = !is_up;
+            }
+            VK_LWIN => lwin = !is_up,
+            VK_RWIN => rwin = !is_up,
+            _ => {}
+        }
+
+        KeyModifiersSnapshot {
+            shift: lshift_raw || rshift_raw,
+            ctrl: lctrl_raw || rctrl_raw,
+            alt: lalt_raw || ralt_raw,
+            lshift: lshift_raw,
+            rshift: rshift_raw,
+            win_down: lwin_raw || rwin_raw,
+            caps,
+            ks,
+            ev_mods: Modifiers {
+                ctrl: lctrl || rctrl,
+                shift: lshift || rshift,
+                alt: lalt || ralt,
+                win: lwin || rwin,
+            },
+        }
     }
 }
 
@@ -435,77 +560,71 @@ fn build_inject_action(st: &HookState, out: &EngineOutput) -> InjectAction {
     }
 }
 
-unsafe fn send_unicode_chars(chars: &[u16]) {
-    if chars.is_empty() {
-        return;
-    }
-    let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
-    let mut inputs = Vec::with_capacity(chars.len() * 2);
+#[inline]
+fn push_vk_input(inputs: &mut Vec<INPUT>, vk: WORD, scan: WORD, flags: DWORD, extra: ULONG_PTR) {
+    inputs.push(INPUT {
+        r#type: INPUT_KEYBOARD,
+        u: INPUT_UNION {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra,
+            },
+        },
+    });
+}
+
+#[inline]
+fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: ULONG_PTR) {
     for &w in chars {
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            u: INPUT_UNION {
-                ki: KEYBDINPUT {
-                    wVk: 0,
-                    wScan: w,
-                    dwFlags: KEYEVENTF_UNICODE,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        });
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            u: INPUT_UNION {
-                ki: KEYBDINPUT {
-                    wVk: 0,
-                    wScan: w,
-                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        });
-    }
-    unsafe {
-        SendInput(inputs.len() as UINT, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE, extra);
+        push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, extra);
     }
 }
 
-unsafe fn send_backspaces(scan_back: WORD, count: usize) {
-    if count == 0 {
-        return;
-    }
-    let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
-    let mut inputs = Vec::with_capacity(count * 2);
+#[inline]
+fn push_backspace_inputs(inputs: &mut Vec<INPUT>, scan_back: WORD, count: usize, extra: ULONG_PTR) {
     for _ in 0..count {
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            u: INPUT_UNION {
-                ki: KEYBDINPUT {
-                    wVk: VK_BACK as WORD,
-                    wScan: scan_back,
-                    dwFlags: KEYEVENTF_SCANCODE,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        });
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            u: INPUT_UNION {
-                ki: KEYBDINPUT {
-                    wVk: VK_BACK as WORD,
-                    wScan: scan_back,
-                    dwFlags: KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        });
+        push_vk_input(inputs, VK_BACK as WORD, scan_back, KEYEVENTF_SCANCODE, extra);
+        push_vk_input(
+            inputs,
+            VK_BACK as WORD,
+            scan_back,
+            KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP,
+            extra,
+        );
     }
-    unsafe {
-        SendInput(inputs.len() as UINT, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+}
+
+unsafe fn flush_inputs(inputs: &[INPUT]) {
+    if !inputs.is_empty() {
+        unsafe {
+            SendInput(
+                inputs.len() as UINT,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+}
+
+struct InjectGuard;
+
+impl Drop for InjectGuard {
+    fn drop(&mut self) {
+        let mut st = state_lock().lock().unwrap();
+        st.is_injecting = false;
+    }
+}
+
+struct HooksPauseGuard;
+
+impl Drop for HooksPauseGuard {
+    fn drop(&mut self) {
+        let mut st = state_lock().lock().unwrap();
+        st.hooks_active = true;
     }
 }
 
@@ -528,97 +647,146 @@ unsafe fn send_ime_ping(hwnd_focus: HWND) {
     }
 }
 
+fn send_batched_replace(
+    backspaces: usize,
+    scan_back: WORD,
+    autocomplete_quirk: bool,
+    utf16: &[u16],
+    release_lshift: bool,
+    release_rshift: bool,
+    scan_lshift: WORD,
+    scan_rshift: WORD,
+) {
+    let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
+    let extra_bs = usize::from(backspaces > 0 && autocomplete_quirk);
+    let shift_events = usize::from(release_lshift) * 2 + usize::from(release_rshift) * 2;
+    let total = shift_events + extra_bs * 2 + (backspaces + extra_bs) * 2 + utf16.len() * 2;
+    if total == 0 {
+        return;
+    }
+    let mut inputs = Vec::with_capacity(total);
+    if release_lshift {
+        push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, KEYEVENTF_KEYUP, extra);
+    }
+    if release_rshift {
+        push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, KEYEVENTF_KEYUP, extra);
+    }
+    if backspaces > 0 {
+        if autocomplete_quirk {
+            push_unicode_inputs(&mut inputs, &[0x00B7], extra);
+        }
+        push_backspace_inputs(&mut inputs, scan_back, backspaces + extra_bs, extra);
+    }
+    push_unicode_inputs(&mut inputs, utf16, extra);
+    if release_lshift {
+        push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, 0, extra);
+    }
+    if release_rshift {
+        push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, 0, extra);
+    }
+    unsafe { flush_inputs(&inputs) };
+}
+
 fn execute_injection(action: InjectAction) {
-    // Release held Shift keys temporarily before injecting backspaces/unicode
+    // Release held Shift keys temporarily (atomically inside SendInput) when injecting backspaces.
     let (lshift_down, rshift_down, scan_lshift, scan_rshift) = {
         let mut st = state_lock().lock().unwrap();
         st.is_injecting = true;
-        let ls = st.left_shift_was_down;
-        let rs = st.right_shift_was_down;
-        (ls, rs, st.scan_lshift, st.scan_rshift)
+        (
+            st.left_shift_was_down,
+            st.right_shift_was_down,
+            st.scan_lshift,
+            st.scan_rshift,
+        )
     };
+    let _inject_guard = InjectGuard;
 
-    unsafe {
-        match action {
-            InjectAction::None => {}
-            InjectAction::SendRaw {
+    match action {
+        InjectAction::None => {}
+        InjectAction::SendRaw {
+            backspaces,
+            scan_back,
+            autocomplete_quirk,
+            bytes,
+        } => {
+            let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
+            let rel_l = backspaces > 0 && lshift_down;
+            let rel_r = backspaces > 0 && rshift_down;
+            send_batched_replace(
                 backspaces,
                 scan_back,
                 autocomplete_quirk,
-                bytes,
-            } => {
-                if backspaces > 0 {
-                    if lshift_down {
-                        keybd_event(VK_LSHIFT as BYTE, scan_lshift as BYTE, KEYEVENTF_KEYUP, 0);
-                    }
-                    if rshift_down {
-                        keybd_event(VK_RSHIFT as BYTE, scan_rshift as BYTE, KEYEVENTF_KEYUP, 0);
-                    }
-                    let extra_bs = if autocomplete_quirk {
-                        send_unicode_chars(&[0x00B7]);
-                        1
-                    } else {
-                        0
-                    };
-                    send_backspaces(scan_back, backspaces + extra_bs);
-                }
-                let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
-                send_unicode_chars(&u16s);
-            }
-            InjectAction::SendUnicode {
-                backspaces,
-                scan_back,
-                autocomplete_quirk,
-                utf16,
-                use_clipboard,
-                use_ime,
-                hwnd_main,
-                hwnd_focus,
-            } => {
-                if backspaces > 0 {
-                    if lshift_down {
-                        keybd_event(VK_LSHIFT as BYTE, scan_lshift as BYTE, KEYEVENTF_KEYUP, 0);
-                    }
-                    if rshift_down {
-                        keybd_event(VK_RSHIFT as BYTE, scan_rshift as BYTE, KEYEVENTF_KEYUP, 0);
-                    }
-                    let extra_bs = if autocomplete_quirk {
-                        send_unicode_chars(&[0x00B7]);
-                        1
-                    } else {
-                        0
-                    };
-                    send_backspaces(scan_back, backspaces + extra_bs);
-                }
-                if use_clipboard {
-                    {
-                        let mut st = state_lock().lock().unwrap();
-                        st.hooks_active = false;
-                    }
-                    set_clipboard_unicode(hwnd_main, &utf16);
-                    keybd_event(VK_LCONTROL as BYTE, 0, 0, 0);
-                    keybd_event(VK_V as BYTE, 0, 0, 0);
-                    keybd_event(VK_V as BYTE, 0, KEYEVENTF_KEYUP, 0);
-                    keybd_event(VK_LCONTROL as BYTE, 0, KEYEVENTF_KEYUP, 0);
-                    {
-                        let mut st = state_lock().lock().unwrap();
-                        st.hooks_active = true;
-                    }
-                } else if use_ime {
-                    send_ime_ping(hwnd_focus);
-                    send_unicode_chars(&utf16);
-                } else {
-                    send_unicode_chars(&utf16);
-                }
-            }
+                &u16s,
+                rel_l,
+                rel_r,
+                scan_lshift,
+                scan_rshift,
+            );
         }
-
-        // Restore Shift state
-        if lshift_down {
-            keybd_event(VK_LSHIFT as BYTE, scan_lshift as BYTE, 0, 0);
-        }
-        if rshift_down {
-            keybd_event(VK_RSHIFT as BYTE, scan_rshift as BYTE, 0, 0);
+        InjectAction::SendUnicode {
+            backspaces,
+            scan_back,
+            autocomplete_quirk,
+            utf16,
+            use_clipboard,
+            use_ime,
+            hwnd_main,
+            hwnd_focus,
+        } => {
+            let rel_l = backspaces > 0 && lshift_down;
+            let rel_r = backspaces > 0 && rshift_down;
+            if use_clipboard {
+                let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
+                if backspaces > 0 || rel_l || rel_r {
+                    let extra_bs = usize::from(backspaces > 0 && autocomplete_quirk);
+                    let mut pre = Vec::with_capacity(2 + extra_bs * 2 + (backspaces + extra_bs) * 2);
+                    if rel_l {
+                        push_vk_input(&mut pre, VK_LSHIFT as WORD, scan_lshift, KEYEVENTF_KEYUP, extra);
+                    }
+                    if rel_r {
+                        push_vk_input(&mut pre, VK_RSHIFT as WORD, scan_rshift, KEYEVENTF_KEYUP, extra);
+                    }
+                    if backspaces > 0 {
+                        if autocomplete_quirk {
+                            push_unicode_inputs(&mut pre, &[0x00B7], extra);
+                        }
+                        push_backspace_inputs(&mut pre, scan_back, backspaces + extra_bs, extra);
+                    }
+                    unsafe { flush_inputs(&pre) };
+                }
+                {
+                    let mut st = state_lock().lock().unwrap();
+                    st.hooks_active = false;
+                }
+                let _pause_guard = HooksPauseGuard;
+                set_clipboard_unicode(hwnd_main, &utf16);
+                let mut inputs = Vec::with_capacity(6);
+                push_vk_input(&mut inputs, VK_LCONTROL as WORD, 0, 0, extra);
+                push_vk_input(&mut inputs, VK_V as WORD, 0, 0, extra);
+                push_vk_input(&mut inputs, VK_V as WORD, 0, KEYEVENTF_KEYUP, extra);
+                push_vk_input(&mut inputs, VK_LCONTROL as WORD, 0, KEYEVENTF_KEYUP, extra);
+                if rel_l {
+                    push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, 0, extra);
+                }
+                if rel_r {
+                    push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, 0, extra);
+                }
+                unsafe { flush_inputs(&inputs) };
+            } else {
+                if use_ime {
+                    unsafe { send_ime_ping(hwnd_focus) };
+                }
+                send_batched_replace(
+                    backspaces,
+                    scan_back,
+                    autocomplete_quirk,
+                    &utf16,
+                    rel_l,
+                    rel_r,
+                    scan_lshift,
+                    scan_rshift,
+                );
+            }
         }
     }
 
@@ -654,7 +822,6 @@ fn execute_injection(action: InjectAction) {
                     Some(build_inject_action(&st, &out_adj))
                 }
             } else {
-                st.is_injecting = false;
                 None
             }
         };
@@ -667,94 +834,31 @@ fn execute_injection(action: InjectAction) {
 }
 
 fn execute_injection_inner(action: InjectAction) {
-    unsafe {
-        match action {
-            InjectAction::None => {}
-            InjectAction::SendRaw {
-                backspaces,
-                scan_back,
-                autocomplete_quirk,
-                bytes,
-            } => {
-                if backspaces > 0 {
-                    let extra_bs = if autocomplete_quirk {
-                        send_unicode_chars(&[0x00B7]);
-                        1
-                    } else {
-                        0
-                    };
-                    send_backspaces(scan_back, backspaces + extra_bs);
-                }
-                let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
-                send_unicode_chars(&u16s);
-            }
-            InjectAction::SendUnicode {
-                backspaces,
-                scan_back,
-                autocomplete_quirk,
-                utf16,
-                ..
-            } => {
-                if backspaces > 0 {
-                    let extra_bs = if autocomplete_quirk {
-                        send_unicode_chars(&[0x00B7]);
-                        1
-                    } else {
-                        0
-                    };
-                    send_backspaces(scan_back, backspaces + extra_bs);
-                }
-                send_unicode_chars(&utf16);
-            }
+    match action {
+        InjectAction::None => {}
+        InjectAction::SendRaw {
+            backspaces,
+            scan_back,
+            autocomplete_quirk,
+            bytes,
+        } => {
+            let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
+            send_batched_replace(backspaces, scan_back, autocomplete_quirk, &u16s, false, false, 0, 0);
         }
-    }
-}
-
-fn read_event_modifiers(vk: i32, is_up: bool) -> Modifiers {
-    unsafe {
-        let down = |k: i32| (GetAsyncKeyState(k) as u16 & 0x8000) != 0;
-        let mut lctrl = down(VK_LCONTROL);
-        let mut rctrl = down(VK_RCONTROL);
-        let mut lshift = down(VK_LSHIFT);
-        let mut rshift = down(VK_RSHIFT);
-        let mut lalt = down(VK_LMENU);
-        let mut ralt = down(VK_RMENU);
-        let mut lwin = down(VK_LWIN);
-        let mut rwin = down(VK_RWIN);
-        match vk {
-            VK_LCONTROL => lctrl = !is_up,
-            VK_RCONTROL => rctrl = !is_up,
-            VK_CONTROL => {
-                lctrl = !is_up;
-                rctrl = !is_up;
-            }
-            VK_LSHIFT => lshift = !is_up,
-            VK_RSHIFT => rshift = !is_up,
-            VK_SHIFT => {
-                lshift = !is_up;
-                rshift = !is_up;
-            }
-            VK_LMENU => lalt = !is_up,
-            VK_RMENU => ralt = !is_up,
-            VK_MENU => {
-                lalt = !is_up;
-                ralt = !is_up;
-            }
-            VK_LWIN => lwin = !is_up,
-            VK_RWIN => rwin = !is_up,
-            _ => {}
-        }
-        Modifiers {
-            ctrl: lctrl || rctrl,
-            shift: lshift || rshift,
-            alt: lalt || ralt,
-            win: lwin || rwin,
+        InjectAction::SendUnicode {
+            backspaces,
+            scan_back,
+            autocomplete_quirk,
+            utf16,
+            ..
+        } => {
+            send_batched_replace(backspaces, scan_back, autocomplete_quirk, &utf16, false, false, 0, 0);
         }
     }
 }
 
 unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
-    let kbd_hook = KBD_HOOK.get().map(|m| *m.lock().unwrap() as HHOOK).unwrap_or(ptr::null_mut());
+    let kbd_hook = KBD_HOOK.load(Ordering::Acquire) as HHOOK;
     if n_code < 0 || l_param == 0 {
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
@@ -767,28 +871,38 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
 
-    let (shift, ctrl, alt, lshift, rshift, caps, ks) = read_modifiers();
-    let win_down = (ks[0x5B] & 0x80) != 0 || (ks[0x5C] & 0x80) != 0;
+    let mods = read_key_modifiers(vk, is_up);
+    let (shift, ctrl, alt, lshift, rshift, win_down, caps, ks) = (
+        mods.shift,
+        mods.ctrl,
+        mods.alt,
+        mods.lshift,
+        mods.rshift,
+        mods.win_down,
+        mods.caps,
+        mods.ks,
+    );
 
     let mut post_msg: Option<(HWND, UINT, WPARAM)> = None;
     let mut inject = InjectAction::None;
     let mut swallow = false;
+    let mut pending_per_app_toggle: Option<bool> = None;
 
     {
         let mut st = state_lock().lock().unwrap();
-        refresh_foreground(&mut st);
+        if !st.hooks_active {
+            return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
+        }
+        if !is_up && (st.pref.vietnamese || (st.pref.macro_enabled && st.pref.always_macro)) {
+            refresh_foreground(&mut st);
+        }
         st.engine.set_modifiers(shift, caps);
         st.left_shift_was_down = lshift;
         st.right_shift_was_down = rshift;
 
-        if !st.hooks_active {
-            return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
-        }
-
         // 1. Configurable E/V switch hotkey tracking
-        let ev_mods = read_event_modifiers(vk, is_up);
         let hk = st.pref.switch_hotkey;
-        let hk_act = st.hotkey_tracker.on_key(hk, vk, is_up, ev_mods);
+        let hk_act = st.hotkey_tracker.on_key(hk, vk, is_up, mods.ev_mods);
         if hk_act.swallow {
             swallow = true;
         }
@@ -820,10 +934,8 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
             st.engine.options.viet_mode = new_mode;
             st.engine.reset();
             st.shift_tap_pending = false;
-            let pid = st.fg_pid;
-            if st.pref.per_app_mode && pid != 0 {
-                let exe = query_exe_basename_upper(pid).unwrap_or_default();
-                st.process_states.set_for_pid(pid, &exe, new_mode);
+            if st.pref.per_app_mode {
+                pending_per_app_toggle = Some(new_mode);
             }
             post_msg = Some((st.hwnd_main, WM_APP_SWITCH_NOTIFY, 0));
         }
@@ -933,6 +1045,24 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         }
     }
 
+    if let Some(new_mode) = pending_per_app_toggle {
+        let fg = unsafe { GetForegroundWindow() };
+        let mut pid: DWORD = 0;
+        if !fg.is_null() && unsafe { GetWindowThreadProcessId(fg, &mut pid) } != 0 && pid != 0 {
+            let cached = state_lock().lock().unwrap().exe_cache.get(&pid).map(|(e, _)| e.clone());
+            let exe = match cached {
+                Some(e) => e,
+                None => {
+                    let e = query_exe_basename_upper(pid).unwrap_or_default();
+                    let mut st = state_lock().lock().unwrap();
+                    cache_pid_exe(&mut st, pid, e.clone());
+                    e
+                }
+            };
+            let mut st = state_lock().lock().unwrap();
+            st.process_states.set_for_pid(pid, &exe, new_mode);
+        }
+    }
     if let Some((hwnd, msg, wp)) = post_msg {
         if !hwnd.is_null() {
             unsafe {
@@ -956,7 +1086,7 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
             st.engine.reset();
         }
     }
-    let mouse_hook = MOUSE_HOOK.get().map(|m| *m.lock().unwrap() as HHOOK).unwrap_or(ptr::null_mut());
+    let mouse_hook = MOUSE_HOOK.load(Ordering::Acquire) as HHOOK;
     unsafe { CallNextHookEx(mouse_hook, n_code, w_param, l_param) }
 }
 
@@ -969,23 +1099,40 @@ unsafe extern "system" fn win_event_proc(
     _thread: DWORD,
     _time: DWORD,
 ) {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut pid: DWORD = 0;
+    if !fg.is_null() {
+        unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+    }
+    let (per_app, cached_exe) = {
+        let Ok(mut st) = state_lock().lock() else {
+            return;
+        };
+        st.cached_fg = ptr::null_mut();
+        st.cached_focus = ptr::null_mut();
+        if !st.pref.per_app_mode || fg.is_null() || pid == 0 {
+            return;
+        }
+        (
+            st.pref.per_app_mode,
+            st.exe_cache.get(&pid).map(|(e, _)| e.clone()),
+        )
+    };
+    if !per_app {
+        return;
+    }
+    let exe = match cached_exe {
+        Some(e) => e,
+        None => query_exe_basename_upper(pid).unwrap_or_default(),
+    };
     let mut notify: Option<HWND> = None;
     {
         let Ok(mut st) = state_lock().lock() else {
             return;
         };
-        if !st.pref.per_app_mode {
-            return;
+        if !st.exe_cache.contains_key(&pid) {
+            cache_pid_exe(&mut st, pid, exe.clone());
         }
-        let fg = unsafe { GetForegroundWindow() };
-        if fg.is_null() {
-            return;
-        }
-        let mut pid: DWORD = 0;
-        if unsafe { GetWindowThreadProcessId(fg, &mut pid) } == 0 || pid == 0 {
-            return;
-        }
-        let exe = query_exe_basename_upper(pid).unwrap_or_default();
         if st.pending_per_app_save {
             st.pending_per_app_save = false;
             let cur = st.pref.vietnamese;
