@@ -1002,8 +1002,7 @@ impl CharsetEncoder {
     pub fn write_char(&mut self, ch: u32, out: &mut Vec<u8>) {
         match self.id {
             CharsetId::Unicode => {
-                let u = internal_to_unicode(ch) as u16;
-                out.extend_from_slice(&u.to_le_bytes());
+                push_utf16_scalar(internal_to_unicode(ch), out);
             }
             CharsetId::UnicodeComp => {
                 if ch >= 0x10000 && (ch - 0x10000) < VN_SYM_COUNT as u32 {
@@ -1015,7 +1014,7 @@ impl CharsetEncoder {
                         out.extend_from_slice(&comb.to_le_bytes());
                     }
                 } else {
-                    out.extend_from_slice(&(ch as u16).to_le_bytes());
+                    push_utf16_scalar(ch, out);
                 }
             }
             CharsetId::Utf8 | CharsetId::XUtf8 => {
@@ -1204,6 +1203,17 @@ impl CharsetEncoder {
         self.viqr_prev_a = false;
         self.viqr_prev_ou = false;
         self.viqr_prev_aeo = false;
+    }
+}
+
+fn push_utf16_scalar(ch: u32, out: &mut Vec<u8>) {
+    if let Some(c) = char::from_u32(ch) {
+        let mut buf = [0u16; 2];
+        for w in c.encode_utf16(&mut buf) {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+    } else {
+        out.extend_from_slice(&(ch as u16).to_le_bytes());
     }
 }
 

@@ -13,7 +13,7 @@ NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-
 | `src/tables.rs` | Bit-exact Vietnamese symbol tables, vowel/consonant sequences, validity pairs, built-in keymaps, charset tables, and autocomplete quirk app list extracted from `UniKeyNT.exe`. |
 | `src/charsets.rs` | Decoders and encoders for Unicode (UTF-16LE), Composite Unicode, UTF-8 / X-UTF-8, NCR Dec/Hex, Unicode C String, Windows-1258, VIQR, TCVN3 (ABC), VPS, VISCII, BK HCM 1/2, Vietware F/X, VNI-Win, VNI-Mac, and atomic file conversion. |
 | `src/input_method.rs` | Telex, Simple Telex, VNI, VIQR, Microsoft VI, and user-defined `keymap.txt` parser/writer. |
-| `src/macro_table.rs` | `ukmacro.txt` v0 (VIQR) and v1 (UTF-8 + optional BOM) loader/saver with case-insensitive lookup and auto-upcase matching. |
+| `src/macro_table.rs` | Unicode (UTF-8, optional BOM) `ukmacro.txt` loader/saver with case-insensitive lookup and auto-upcase matching. |
 | `src/engine.rs` | `UkEngine` syllable state machine: tone placement (classic and modern `oà/uý`), free marking, `gi`/`qu` handling, double-tap undo, backspace tone shifting, spell checking, auto/manual non-Vietnamese restore, and macro expansion. |
 | `src/rtf.rs` | RTF converter preserving metadata groups while rewriting `\fonttbl`, `\fcharset`, `\ansicpg`, `\'hh`, and `\uN`. |
 | `src/config.rs` | Preferences mapped to `HKCU\Software\PkLong\UniKey` and autostart (`Run\UniKey`). |

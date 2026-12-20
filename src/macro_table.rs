@@ -1,9 +1,7 @@
-//! Macro table management (`ukmacro.txt` v0/v1).
+//! Macro table management (`ukmacro.txt`, Unicode UTF-8).
 //!
-//! Mirrors UniKeyNT's `CMacroTable` (`sub_1400156F0`..`sub_140016080`):
 //! - Header: `;DO NOT DELETE THIS LINE*** version=1 ***`
-//! - Lines: `<key>:<replacement>`
-//! - Version 0 files are decoded from VIQR and migrated to version 1 (UTF-8) on load.
+//! - Lines: `<key>:<replacement>` (UTF-8, optional BOM on load)
 //! - Case-insensitive sorting and binary-search lookup on internal `u32` symbol sequences.
 //! - Auto-upcase matching (`vn` -> `việt nam`, `Vn` -> `Việt nam`, `VN` -> `VIỆT NAM`).
 
@@ -11,11 +9,11 @@ use std::cmp::Ordering;
 use std::path::Path;
 
 use crate::charsets::{
-    CharsetId, ConvertOptions, decode_to_internal, encode_internal_slice, internal_to_lower,
-    internal_to_upper,
+    CharsetId, decode_to_internal, encode_internal_slice, internal_to_lower, internal_to_upper,
 };
 
 const MAX_MACROS: usize = 0x2000;
+const MAX_MACRO_KEY_LEN: usize = 15;
 const MACRO_FILE_HEADER: &str = ";DO NOT DELETE THIS LINE*** version=1 ***\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,22 +60,19 @@ impl MacroTable {
         a.len().cmp(&b.len())
     }
 
-    pub fn add_from_strings(&mut self, key: &str, value: &str, charset: CharsetId) -> Option<usize> {
-        if self.items.len() >= MAX_MACROS {
-            return None;
-        }
-        let k = decode_to_internal(charset, key.as_bytes());
-        let v = decode_to_internal(charset, value.as_bytes());
+    pub fn add_from_strings(&mut self, key: &str, value: &str) -> Option<usize> {
+        let mut k = decode_to_internal(CharsetId::Utf8, key.as_bytes());
         if k.is_empty() {
             return None;
         }
+        k.truncate(MAX_MACRO_KEY_LEN);
+        let v = decode_to_internal(CharsetId::Utf8, value.as_bytes());
         self.insert_internal(k, v)
     }
 
-    pub fn add_line(&mut self, line: &str, charset: CharsetId) -> Option<usize> {
+    pub fn add_line(&mut self, line: &str) -> Option<usize> {
         let (k, v) = line.split_once(':')?;
-        let k_trim = if k.len() > 15 { &k[..15] } else { k };
-        self.add_from_strings(k_trim, v, charset)
+        self.add_from_strings(k, v)
     }
 
     pub fn insert_internal(&mut self, key: Vec<u32>, value: Vec<u32>) -> Option<usize> {
@@ -146,62 +141,33 @@ impl MacroTable {
         Some(out)
     }
 
-    /// Loads `ukmacro.txt` (auto-detects UTF-8 BOM and `version=1` vs legacy VIQR `version=0`).
+    /// Loads a UTF-8 `ukmacro.txt` file (with optional UTF-8 BOM and `version=1` header).
     pub fn load_from_file(&mut self, path: &Path) -> Result<(), String> {
         let raw = std::fs::read(path)
             .map_err(|e| format!("Failed to open macro file {}: {e}", path.display()))?;
-        let text = if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            String::from_utf8_lossy(&raw[3..]).into_owned()
-        } else {
-            String::from_utf8_lossy(&raw).into_owned()
-        };
-        let version = self.parse_str(&text);
-        if version != 1 {
-            let _ = self.save_to_file(path);
-        }
+        let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+        let text = std::str::from_utf8(body)
+            .map_err(|e| format!("Macro file {} is not valid UTF-8: {e}", path.display()))?;
+        self.parse_str(text);
         Ok(())
     }
 
-    /// Parses macro file contents, returning detected file version (`0` or `1`).
-    pub fn parse_str(&mut self, text: &str) -> i32 {
+    /// Parses UTF-8 macro file contents, skipping the `version=1` header if present.
+    pub fn parse_str(&mut self, text: &str) {
         self.items.clear();
         let mut lines = text.lines();
-        let mut version = 0;
-        let mut first_unconsumed: Option<&str> = None;
         if let Some(first) = lines.next() {
             let clean = first.strip_prefix('\u{FEFF}').unwrap_or(first);
-            if let Some(idx) = clean.find("***") {
-                let rest = clean[idx + 3..].trim_start();
-                if let Some(ver_str) = rest.strip_prefix("version=") {
-                    let digits: String = ver_str.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    if let Ok(v) = digits.parse::<i32>() {
-                        version = v;
-                    } else {
-                        first_unconsumed = Some(clean);
-                    }
-                } else {
-                    first_unconsumed = Some(clean);
-                }
-            } else {
-                first_unconsumed = Some(clean);
+            if !is_version_header(clean) {
+                self.add_line(clean);
             }
         }
-        let charset = if version == 1 {
-            CharsetId::Utf8
-        } else {
-            CharsetId::Viqr
-        };
-        if let Some(first) = first_unconsumed {
-            self.add_line(first.trim_end_matches('\r'), charset);
-        }
         for line in lines {
-            self.add_line(line.trim_end_matches('\r'), charset);
+            self.add_line(line);
         }
-        self.items.sort_by(|a, b| Self::cmp_ci(&a.key, &b.key));
-        version
     }
 
-    /// Saves the macro table in version-1 UTF-8 format (matches `sub_140016080`).
+    /// Saves the macro table in UTF-8 format (`version=1` header).
     pub fn save_to_file(&self, path: &Path) -> Result<(), String> {
         let mut out = String::from(MACRO_FILE_HEADER);
         for (i, item) in self.items.iter().enumerate() {
@@ -220,16 +186,6 @@ impl MacroTable {
             .map_err(|e| format!("Failed to save macro file {}: {e}", path.display()))
     }
 
-    /// Formats `(key, value)` as VIQR strings for display in the Macro Editor dialog.
-    pub fn item_as_viqr(item: &MacroItem) -> (String, String) {
-        let _ = ConvertOptions::default();
-        let k = String::from_utf8_lossy(&encode_internal_slice(CharsetId::Viqr, &item.key))
-            .into_owned();
-        let v = String::from_utf8_lossy(&encode_internal_slice(CharsetId::Viqr, &item.value))
-            .into_owned();
-        (k, v)
-    }
-
     /// Formats `(key, value)` as UTF-8 strings.
     pub fn item_as_utf8(item: &MacroItem) -> (String, String) {
         let k = String::from_utf8_lossy(&encode_internal_slice(CharsetId::Utf8, &item.key))
@@ -238,4 +194,12 @@ impl MacroTable {
             .into_owned();
         (k, v)
     }
+}
+
+fn is_version_header(line: &str) -> bool {
+    line.starts_with(';')
+        && line
+            .find("***")
+            .and_then(|idx| line[idx + 3..].trim_start().strip_prefix("version=1"))
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
 }

@@ -280,14 +280,19 @@ fn user_defined_keymap_from_repo_root() {
 }
 
 #[test]
-fn macro_table_v0_v1_and_engine_expansion() {
-    let tmp_v0 = std::env::temp_dir().join("neounikey_test_macro_v0.txt");
-    let tmp_v1 = std::env::temp_dir().join("neounikey_test_macro_v1.txt");
-    std::fs::write(&tmp_v0, "vn:Vie^.t Nam\nchx:cha`o\n").unwrap();
+fn macro_table_utf8_and_engine_expansion() {
+    let tmp_dir = std::env::temp_dir();
+    let tmp_bom = tmp_dir.join("neounikey_test_macro_bom.txt");
+    let tmp_v1 = tmp_dir.join("neounikey_test_macro_v1.txt");
+    let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+    bom_bytes.extend_from_slice(
+        ";DO NOT DELETE THIS LINE*** version=1 ***\nvn:Việt Nam\nchx:chào\n".as_bytes(),
+    );
+    std::fs::write(&tmp_bom, bom_bytes).unwrap();
 
     let mut mt = MacroTable::new();
-    assert!(mt.load_from_file(&tmp_v0).is_ok());
-    let _ = std::fs::remove_file(&tmp_v0);
+    assert!(mt.load_from_file(&tmp_bom).is_ok());
+    let _ = std::fs::remove_file(&tmp_bom);
 
     // Lookup case-insensitive + auto-upcase
     let lookup = |k: &str, auto_up: bool| {
@@ -302,8 +307,10 @@ fn macro_table_v0_v1_and_engine_expansion() {
     assert_eq!(lookup("CHX", true), "CHÀO");
     assert_eq!(lookup("CHX", false), "chào");
 
-    // Save v1 UTF-8 and reload
+    // Save UTF-8 with version=1 header and reload
     mt.save_to_file(&tmp_v1).unwrap();
+    let saved = std::fs::read_to_string(&tmp_v1).unwrap();
+    assert!(saved.starts_with(";DO NOT DELETE THIS LINE*** version=1 ***\n"));
     let mut mt2 = MacroTable::new();
     assert!(mt2.load_from_file(&tmp_v1).is_ok());
     let _ = std::fs::remove_file(&tmp_v1);
@@ -318,6 +325,98 @@ fn macro_table_v0_v1_and_engine_expansion() {
     e.macros = mt2;
     assert_eq!(type_seq(&mut e, "vn "), "Việt Nam ");
     assert_eq!(type_seq(&mut e, "CHX "), "CHÀO ");
+}
+
+#[test]
+fn macro_unicode_entries_truncation_and_headerless_utf8() {
+    let tmp_dir = std::env::temp_dir();
+    let tmp_utf8 = tmp_dir.join("neounikey_test_macro_headerless_utf8.txt");
+    let tmp_ascii = tmp_dir.join("neounikey_test_macro_headerless_ascii.txt");
+    let tmp_invalid = tmp_dir.join("neounikey_test_macro_invalid_utf8.txt");
+    let tmp_roundtrip = tmp_dir.join("neounikey_test_macro_unicode_rt.txt");
+
+    // Headerless pure-ASCII files are parsed strictly as UTF-8, never VIQR.
+    std::fs::write(&tmp_ascii, "url:https://example.com/a+b?don't=1\ndd:literal dd\n").unwrap();
+    let mut mt_ascii = MacroTable::new();
+    mt_ascii.load_from_file(&tmp_ascii).unwrap();
+    let _ = std::fs::remove_file(&tmp_ascii);
+    let mut ascii_items: Vec<_> = mt_ascii.items().iter().map(MacroTable::item_as_utf8).collect();
+    ascii_items.sort();
+    assert_eq!(
+        ascii_items,
+        vec![
+            ("dd".to_string(), "literal dd".to_string()),
+            ("url".to_string(), "https://example.com/a+b?don't=1".to_string()),
+        ]
+    );
+
+    // Headerless valid UTF-8 file loads cleanly without being decoded as VIQR or rewritten.
+    let raw_utf8 = "link:https://ví-dụ.vn/a+b?don't=1\npath:C:\\đường\\dẫn\n";
+    std::fs::write(&tmp_utf8, raw_utf8).unwrap();
+    let mut mt = MacroTable::new();
+    mt.load_from_file(&tmp_utf8).unwrap();
+    assert_eq!(std::fs::read_to_string(&tmp_utf8).unwrap(), raw_utf8);
+    let _ = std::fs::remove_file(&tmp_utf8);
+
+    // Invalid UTF-8 file returns Err without clobbering existing entries.
+    std::fs::write(&tmp_invalid, [0xFFu8, 0xFEu8, 0x00u8]).unwrap();
+    assert!(mt.load_from_file(&tmp_invalid).is_err());
+    let _ = std::fs::remove_file(&tmp_invalid);
+    assert_eq!(mt.items().len(), 2);
+
+    // Adding Unicode entries directly (including VIQR-sensitive chars, non-BMP emoji, and
+    // a multi-byte UTF-8 key whose byte length crosses 15) must preserve everything verbatim.
+    mt.add_from_strings("emo", "don't C:\\a+b^c 😊");
+    mt.add_from_strings("dd", "literal dd");
+    mt.add_line("áááááááá:long key value");
+    assert_eq!(mt.items().len(), 5);
+
+    let (long_k, long_v) = mt
+        .items()
+        .iter()
+        .map(MacroTable::item_as_utf8)
+        .find(|(_, v)| v == "long key value")
+        .expect("long utf8 key found");
+    assert_eq!(long_k, "áááááááá");
+    assert_eq!(long_v, "long key value");
+
+    mt.save_to_file(&tmp_roundtrip).unwrap();
+    let mut mt_reload = MacroTable::new();
+    mt_reload.load_from_file(&tmp_roundtrip).unwrap();
+    let _ = std::fs::remove_file(&tmp_roundtrip);
+
+    // Expanding non-BMP emoji + VIQR-sensitive text under Unicode and Composite Unicode (UTF-16LE).
+    for charset in [CharsetId::Unicode, CharsetId::UnicodeComp] {
+        let mut e = new_telex();
+        e.set_charset(charset);
+        e.options.macro_enabled = true;
+        e.options.auto_upcase_macro = false;
+        e.macros = mt_reload.clone();
+        assert_eq!(type_seq(&mut e, "emo "), "don't C:\\a+b^c 😊 ");
+        let expected_link = if charset == CharsetId::Unicode {
+            "https://ví-dụ.vn/a+b?don't=1 "
+        } else {
+            "https://vi\u{0301}-du\u{0323}.vn/a+b?don't=1 "
+        };
+        assert_eq!(type_seq(&mut e, "link "), expected_link);
+        if charset == CharsetId::Unicode {
+            assert_eq!(type_seq(&mut e, "path "), "C:\\đường\\dẫn ");
+        }
+    }
+
+    // Literal "dd" macro expands cleanly in off-mode with always_macro enabled.
+    let mut e_off = new_telex();
+    e_off.options.viet_mode = false;
+    e_off.options.macro_enabled = true;
+    e_off.options.always_macro = true;
+    e_off.macros = mt_reload;
+    assert_eq!(type_seq(&mut e_off, "dd "), "literal dd ");
+
+    // Keys longer than 15 characters truncate by symbol count, not UTF-8 bytes.
+    let mut mt_cap = MacroTable::new();
+    mt_cap.add_line("đđđđđđđđđđđđđđđđđ:cap");
+    let (cap_k, _) = MacroTable::item_as_utf8(&mt_cap.items()[0]);
+    assert_eq!(cap_k.chars().count(), 15);
 }
 
 #[test]

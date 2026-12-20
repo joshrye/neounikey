@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
 use crate::charsets::{
-    CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
+    ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
     swap_charset_indices,
 };
 use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_to_registry};
@@ -915,7 +915,7 @@ pub fn show_macro_dialog() {
     }
     unsafe {
         mk_ctrl(hwnd, font, "STATIC", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
-        mk_ctrl(hwnd, font, "STATIC", "With:  (VIQR format)", SS_LEFT, 0, 104, 10, 260, 18, 0);
+        mk_ctrl(hwnd, font, "STATIC", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
         mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
         mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 300, 22, IDC_MC_VAL);
 
@@ -949,7 +949,7 @@ unsafe fn refresh_macro_list(hwnd: HWND) {
     unsafe { SendMessageW(lb, LB_RESETCONTENT, 0, 0) };
     let ui = ui_lock().lock().unwrap();
     for item in ui.macro_edit.items() {
-        let (k, v) = MacroTable::item_as_viqr(item);
+        let (k, v) = MacroTable::item_as_utf8(item);
         unsafe { lb_add(lb, &format!("{k}\t{v}")) };
     }
 }
@@ -964,7 +964,7 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: 
                     let k = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY)) };
                     let v = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_MC_VAL)) };
                     if !k.trim().is_empty() {
-                        ui_lock().lock().unwrap().macro_edit.add_from_strings(k.trim(), &v, CharsetId::Viqr);
+                        ui_lock().lock().unwrap().macro_edit.add_from_strings(k.trim(), &v);
                         unsafe {
                             refresh_macro_list(hwnd);
                             set_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY), "");
@@ -990,7 +990,7 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: 
                             .macro_edit
                             .items()
                             .get(sel as usize)
-                            .map(MacroTable::item_as_viqr);
+                            .map(MacroTable::item_as_utf8);
                         if let Some((k, v)) = pair {
                             unsafe {
                                 set_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY), &k);
