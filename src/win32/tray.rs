@@ -1,0 +1,256 @@
+//! System tray icon rendering, context menu, and balloon notifications.
+
+use std::ptr;
+
+use crate::charsets::CharsetId;
+use crate::config::UserPref;
+use crate::input_method::InputMethodId;
+use crate::win32::*;
+
+pub const TRAY_ICON_ID: UINT = 6847;
+
+// Menu command IDs matching UniKeyNT resource MENU 104
+pub const IDM_CONFIG: usize = 40002;
+pub const IDM_HELP: usize = 40015;
+pub const IDM_TOOLKIT: usize = 40019;
+pub const IDM_CONVERT_CLIP: usize = 40020;
+pub const IDM_EXIT: usize = 1000;
+
+pub const IDM_IM_TELEX: usize = 40050;
+pub const IDM_IM_VNI: usize = 40051;
+pub const IDM_IM_VIQR: usize = 40052;
+pub const IDM_IM_USER: usize = 40055;
+pub const IDM_IM_MSVI: usize = 40090;
+pub const IDM_IM_SIMPLE_TELEX: usize = 40102;
+
+pub const IDM_CS_UNICODE: usize = 40056;
+pub const IDM_CS_TCVN3: usize = 40057;
+pub const IDM_CS_VNI: usize = 40058;
+pub const IDM_CS_VIQR: usize = 40073;
+pub const IDM_CS_CP1258: usize = 40074;
+pub const IDM_CS_UNICOMP: usize = 40076;
+pub const IDM_CS_UTF8: usize = 40078;
+pub const IDM_CS_NCR_DEC: usize = 40080;
+pub const IDM_CS_NCR_HEX: usize = 40081;
+pub const IDM_CS_CSTRING: usize = 40082;
+pub const IDM_CS_XUTF8: usize = 40083;
+pub const IDM_CS_VISCII: usize = 40084;
+pub const IDM_CS_VPS: usize = 40085;
+pub const IDM_CS_BKHCM2: usize = 40086;
+pub const IDM_CS_BKHCM1: usize = 40087;
+pub const IDM_CS_VIETWARE_X: usize = 40088;
+pub const IDM_CS_VIETWARE_F: usize = 40089;
+
+pub const IDM_TOGGLE_MACRO: usize = 40093;
+pub const IDM_EDIT_MACRO: usize = 40094;
+pub const IDM_TOGGLE_SPELL: usize = 40097;
+
+/// Dynamically generates a crisp rounded badge icon (`V` in red or `E` in blue).
+pub fn create_mode_icon(vietnamese: bool) -> HICON {
+    let size: i32 = 32;
+    let bg = if vietnamese {
+        rgb(208, 32, 32)
+    } else {
+        rgb(32, 92, 188)
+    };
+    let letter = if vietnamese { "V" } else { "E" };
+
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as DWORD,
+                biWidth: size,
+                biHeight: -size, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [0],
+        };
+        let mut bits: LPVOID = ptr::null_mut();
+        let hbm_color = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        let old_bm = SelectObject(mem_dc, hbm_color);
+
+        let brush = CreateSolidBrush(bg);
+        let mut rc = RECT {
+            left: 1,
+            top: 1,
+            right: size - 1,
+            bottom: size - 1,
+        };
+        FillRect(mem_dc, &rc, brush);
+        DeleteObject(brush);
+
+        let font = create_ui_font(-22, true);
+        let old_font = SelectObject(mem_dc, font);
+        SetBkMode(mem_dc, TRANSPARENT);
+        SetTextColor(mem_dc, rgb(255, 255, 255));
+        let w = to_wide(letter);
+        DrawTextW(mem_dc, w.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(mem_dc, old_font);
+        DeleteObject(font);
+
+        // Make DIB alpha channel opaque where drawn (border pixels transparent)
+        if !bits.is_null() {
+            let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+            for y in 0..size {
+                for x in 0..size {
+                    let is_corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
+                    let idx = (y * size + x) as usize;
+                    if is_corner {
+                        px[idx] = 0;
+                    } else {
+                        px[idx] |= 0xFF00_0000;
+                    }
+                }
+            }
+        }
+
+        let mask_bits = vec![0u8; ((size * size) / 8) as usize];
+        let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as LPCVOID);
+
+        SelectObject(mem_dc, old_bm);
+        DeleteDC(mem_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+
+        let ii = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        let icon = CreateIconIndirect(&ii);
+        DeleteObject(hbm_color);
+        DeleteObject(hbm_mask);
+        icon
+    }
+}
+
+pub fn update_tray_icon(hwnd: HWND, icon: HICON, vietnamese: bool, exists: bool) {
+    let mut nid = NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_APP_TRAY;
+    nid.hIcon = icon;
+    let tip = if vietnamese {
+        "Click to turn off Vietnamese mode"
+    } else {
+        "Click to turn on Vietnamese mode"
+    };
+    let wt = to_wide(tip);
+    let len = wt.len().min(nid.szTip.len());
+    nid.szTip[..len].copy_from_slice(&wt[..len]);
+    unsafe {
+        Shell_NotifyIconW(if exists { NIM_MODIFY } else { NIM_ADD }, &nid);
+    }
+}
+
+pub fn remove_tray_icon(hwnd: HWND) {
+    let mut nid = NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+pub fn show_balloon(hwnd: HWND, title: &str, body: &str, silent: bool) {
+    let mut nid = NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | if silent { NIIF_NOSOUND } else { 0 };
+    let wt = to_wide(title);
+    let wb = to_wide(body);
+    nid.szInfoTitle[..wt.len().min(64)].copy_from_slice(&wt[..wt.len().min(64)]);
+    nid.szInfo[..wb.len().min(256)].copy_from_slice(&wb[..wb.len().min(256)]);
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
+    let vi = pref.viet_gui;
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let add = |m: HMENU, flags: UINT, id: usize, label: &str| {
+            let w = to_wide(label);
+            AppendMenuW(m, flags, id, w.as_ptr());
+        };
+        let chk = |cond: bool| if cond { MF_CHECKED } else { MF_UNCHECKED };
+
+        add(menu, MF_STRING, IDM_HELP, if vi { "Hướng dẫn" } else { "Help" });
+        add(menu, MF_STRING, IDM_TOOLKIT, if vi { "Công cụ...[CS+F6]" } else { "Toolkit...[CS+F6]" });
+        add(menu, MF_STRING, IDM_CONVERT_CLIP, if vi { "Chuyển mã nhanh - [CS+F9]" } else { "Convert on the fly - [CS+F9]" });
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(menu, MF_STRING | chk(pref.spell_check_enabled), IDM_TOGGLE_SPELL, if vi { "Bật kiểm tra chính tả" } else { "Enable spell checking" });
+        add(menu, MF_STRING | chk(pref.macro_enabled), IDM_TOGGLE_MACRO, if vi { "Cho phép gõ tắt" } else { "Enable macro" });
+        add(menu, MF_STRING, IDM_EDIT_MACRO, if vi { "Soạn bảng gõ tắt..." } else { "Edit macro table..." });
+
+        let im_menu = CreatePopupMenu();
+        let cur_im = pref.input_method;
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::Telex as i32), IDM_IM_TELEX, "Telex");
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::SimpleTelex as i32), IDM_IM_SIMPLE_TELEX, if vi { "Telex giản lược" } else { "Simple Telex" });
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::Vni as i32), IDM_IM_VNI, "VNI");
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::Viqr as i32), IDM_IM_VIQR, "VIQR");
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::MicrosoftVi as i32), IDM_IM_MSVI, "Microsoft VI Layout");
+        add(im_menu, MF_STRING | chk(cur_im == InputMethodId::UserDefined as i32), IDM_IM_USER, if vi { "Tự định nghĩa" } else { "User-defined" });
+        add(menu, MF_POPUP, im_menu as usize, if vi { "Kiểu gõ" } else { "Input Method" });
+
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        let cs = pref.code_table;
+        add(menu, MF_STRING | chk(cs == CharsetId::Unicode as i32), IDM_CS_UNICODE, "Unicode");
+        add(menu, MF_STRING | chk(cs == CharsetId::Tcvn3 as i32), IDM_CS_TCVN3, "TCVN3 (ABC)");
+        add(menu, MF_STRING | chk(cs == CharsetId::VniWin as i32), IDM_CS_VNI, "VNI Windows");
+
+        let other = CreatePopupMenu();
+        for &(id, cs_id, label) in &[
+            (IDM_CS_VISCII, CharsetId::Viscii, "VISCII"),
+            (IDM_CS_VPS, CharsetId::Vps, "VPS"),
+            (IDM_CS_BKHCM2, CharsetId::BkHcm2, "BK HCM 2"),
+            (IDM_CS_BKHCM1, CharsetId::BkHcm1, "BK HCM 1"),
+            (IDM_CS_VIETWARE_X, CharsetId::VietwareX, "Vietware X"),
+            (IDM_CS_VIETWARE_F, CharsetId::VietwareF, "Vietware F"),
+        ] {
+            add(other, MF_STRING | chk(cs == cs_id as i32), id, label);
+        }
+        AppendMenuW(other, MF_SEPARATOR, 0, ptr::null());
+        for &(id, cs_id, label) in &[
+            (IDM_CS_UTF8, CharsetId::Utf8, "UTF-8 Literal"),
+            (IDM_CS_NCR_DEC, CharsetId::NcrDec, "NCR Decimal"),
+            (IDM_CS_NCR_HEX, CharsetId::NcrHex, "NCR Hex"),
+            (IDM_CS_CSTRING, CharsetId::UnicodeCString, "Unicode C String"),
+            (IDM_CS_XUTF8, CharsetId::XUtf8, "X UTF-8"),
+        ] {
+            add(other, MF_STRING | chk(cs == cs_id as i32), id, label);
+        }
+        AppendMenuW(other, MF_SEPARATOR, 0, ptr::null());
+        add(other, MF_STRING | chk(cs == CharsetId::Viqr as i32), IDM_CS_VIQR, "VIQR");
+        add(other, MF_STRING | chk(cs == CharsetId::UnicodeComp as i32), IDM_CS_UNICOMP, if vi { "Unicode tổ hợp" } else { "Composite Unicode" });
+        add(other, MF_STRING | chk(cs == CharsetId::WinCp1258 as i32), IDM_CS_CP1258, "Vietnamese locale CP 1258");
+        add(menu, MF_POPUP, other as usize, if vi { "Bảng mã khác" } else { "Other output character sets" });
+
+        AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+        add(menu, MF_STRING, IDM_CONFIG, if vi { "Bảng điều khiển...[CS+F5]" } else { "Configuration...[CS+F5]" });
+        add(menu, MF_STRING, IDM_EXIT, if vi { "Kết thúc" } else { "Exit" });
+
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+}

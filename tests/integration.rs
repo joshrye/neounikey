@@ -1,0 +1,472 @@
+use std::path::Path;
+
+use neounikey::charsets::{
+    CharsetId, ConvertOptions, convert_bytes, convert_file, decode_to_internal,
+    encode_internal_slice,
+};
+use neounikey::config::UserPref;
+use neounikey::engine::UkEngine;
+use neounikey::input_method::{InputMethodId, load_keymap_file, parse_keymap_str, save_keymap_file};
+use neounikey::macro_table::MacroTable;
+use neounikey::process_state::ProcessStateStore;
+use neounikey::rtf::convert_rtf;
+
+/// Simulates typing ASCII keys (use `\x08` for Backspace) into a Unicode editor buffer.
+fn type_seq(engine: &mut UkEngine, keys: &str) -> String {
+    let mut screen: Vec<u16> = Vec::new();
+    for b in keys.bytes() {
+        let out = if b == 0x08 {
+            engine.process_backspace()
+        } else {
+            let shift = b.is_ascii_uppercase();
+            engine.set_modifiers(shift, false);
+            engine.process(b as i32)
+        };
+        if out.modified {
+            let keep = screen.len().saturating_sub(out.backspaces);
+            screen.truncate(keep);
+            if out.raw_output {
+                for &rb in &out.bytes {
+                    screen.push(rb as u16);
+                }
+            } else {
+                for chunk in out.bytes.chunks_exact(2) {
+                    screen.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+            }
+        } else if b == 0x08 {
+            screen.pop();
+        } else {
+            screen.push(b as u16);
+        }
+    }
+    String::from_utf16_lossy(&screen)
+}
+
+fn new_telex() -> UkEngine {
+    let mut e = UkEngine::new();
+    e.set_input_method(InputMethodId::Telex);
+    e.options.viet_mode = true;
+    e.options.free_marking = true;
+    e.options.modern_style = false;
+    e.options.spell_check_enabled = true;
+    e.options.auto_non_vn_restore = true;
+    e.options.charset = CharsetId::Unicode;
+    e
+}
+
+#[test]
+fn telex_basic_tones_and_marks() {
+    let cases = [
+        ("as", "á"),
+        ("af", "à"),
+        ("ar", "ả"),
+        ("ax", "ã"),
+        ("aj", "ạ"),
+        ("asz", "a"),
+        ("aa", "â"),
+        ("ee", "ê"),
+        ("oo", "ô"),
+        ("aw", "ă"),
+        ("ow", "ơ"),
+        ("uw", "ư"),
+        ("w", "ư"),
+        ("W", "Ư"),
+        ("dd", "đ"),
+        ("DD", "Đ"),
+        ("Dd", "Đ"),
+        ("ddi", "đi"),
+        ("Ddi", "Đi"),
+        ("DDI", "ĐI"),
+        ("tieengs", "tiếng"),
+        ("tieesng", "tiếng"),
+        ("ddieefn", "điền"),
+        ("vieetj", "việt"),
+        ("VIEETJ NAM", "VIỆT NAM"),
+        ("nhawsm", "nhắm"),
+        ("truowfng", "trường"),
+        ("duwowng", "dương"),
+        ("duowng", "dương"),
+        ("tuwowng", "tương"),
+        ("tuowng", "tương"),
+        ("huowng", "hương"),
+        ("thuwowng", "thương"),
+        ("toanf", "toàn"),
+        ("tieenf", "tiền"),
+        ("tieengs vieetj", "tiếng việt"),
+        ("[", "ơ"),
+        ("]", "ư"),
+    ];
+    for (keys, expected) in cases {
+        let mut e = new_telex();
+        assert_eq!(type_seq(&mut e, keys), expected, "keys={keys:?}");
+    }
+}
+
+#[test]
+fn telex_double_tap_undo_and_restore() {
+    let cases = [
+        ("aaa", "aa"),
+        ("eee", "ee"),
+        ("ooo", "oo"),
+        ("aww", "aw"),
+        ("oww", "ow"),
+        ("uww", "uw"),
+        ("ddd", "dd"),
+        ("ass", "as"),
+        ("aff", "af"),
+        ("ww", "w"),
+        ("www", "ww"),
+    ];
+    for (keys, expected) in cases {
+        let mut e = new_telex();
+        assert_eq!(type_seq(&mut e, keys), expected, "keys={keys:?}");
+    }
+}
+
+#[test]
+fn telex_modern_vs_classic_tone_placement() {
+    let mut classic = new_telex();
+    classic.options.modern_style = false;
+    assert_eq!(type_seq(&mut classic, "hoaf"), "hòa");
+    classic.reset();
+    assert_eq!(type_seq(&mut classic, "thuyf"), "thùy");
+    classic.reset();
+    assert_eq!(type_seq(&mut classic, "hoef"), "hòe");
+
+    let mut modern = new_telex();
+    modern.options.modern_style = true;
+    assert_eq!(type_seq(&mut modern, "hoaf"), "hoà");
+    modern.reset();
+    assert_eq!(type_seq(&mut modern, "thuyf"), "thuỳ");
+    modern.reset();
+    assert_eq!(type_seq(&mut modern, "hoef"), "hoè");
+}
+
+#[test]
+fn telex_gi_qu_and_end_consonants() {
+    let cases = [
+        ("gif", "gì"),
+        ("giaf", "già"),
+        ("gis", "gí"),
+        ("gias", "giá"),
+        ("quas", "quá"),
+        ("quyf", "quỳ"),
+        ("mats", "mát"),
+        ("mawtj", "mặt"),
+    ];
+    for (keys, expected) in cases {
+        let mut e = new_telex();
+        assert_eq!(type_seq(&mut e, keys), expected, "keys={keys:?}");
+    }
+
+    // Disallowed tone on ending t/c/ch/p (f/r/x)
+    let mut e = new_telex();
+    assert_eq!(type_seq(&mut e, "matf"), "matf");
+}
+
+#[test]
+fn telex_backspace_and_auto_non_vn_restore() {
+    let mut e = new_telex();
+    assert_eq!(type_seq(&mut e, "hoaf\x08"), "hò");
+
+    let mut e2 = new_telex();
+    assert_eq!(type_seq(&mut e2, "windows "), "windows ");
+    assert_eq!(type_seq(&mut e2, "google "), "google ");
+    assert_eq!(type_seq(&mut e2, "github "), "github ");
+    assert_eq!(type_seq(&mut e2, "apple "), "apple ");
+    assert_eq!(type_seq(&mut e2, "test "), "tét "); // valid Vietnamese syllable
+    assert_eq!(type_seq(&mut e2, "teexs "), "tế "); // x replaced by s -> valid VN syllable
+    assert_eq!(type_seq(&mut e2, "asss "), "ass "); // double-tap undo -> `as`, then literal `s` -> `ass`
+    assert_eq!(type_seq(&mut e2, "asdg "), "asdg "); // auto-restore on space
+    assert_eq!(type_seq(&mut e2, "tieefg "), "tieefg "); // auto-restore invalid ending consonant
+
+    // Manual restore_key_strokes
+    let mut e3 = new_telex();
+    let typed = type_seq(&mut e3, "tieengs");
+    assert_eq!(typed, "tiếng");
+    let out = e3.restore_key_strokes();
+    assert!(out.modified);
+    let restored: String = if out.raw_output {
+        out.bytes.iter().map(|&b| b as char).collect()
+    } else {
+        String::from_utf16_lossy(
+            &out.bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(restored, "tieengs");
+}
+
+#[test]
+fn simple_telex_does_not_emit_standalone_u_horn() {
+    let mut e = UkEngine::new();
+    e.set_input_method(InputMethodId::SimpleTelex);
+    assert_eq!(type_seq(&mut e, "w"), "w");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "aw"), "ă");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ow"), "ơ");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "uw"), "ư");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "tieengs"), "tiếng");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ddi"), "đi");
+}
+
+#[test]
+fn vni_and_viqr_and_msvi() {
+    let mut vni = UkEngine::new();
+    vni.set_input_method(InputMethodId::Vni);
+    for (keys, expected) in [
+        ("tie6ng1", "tiếng"),
+        ("d9i", "đi"),
+        ("d9ie6n2", "điền"),
+        ("tru7o7ng2", "trường"),
+        ("a8", "ă"),
+        ("a6", "â"),
+        ("o7", "ơ"),
+        ("u7", "ư"),
+        ("a66", "a6"),
+    ] {
+        vni.reset();
+        assert_eq!(type_seq(&mut vni, keys), expected, "vni keys={keys:?}");
+    }
+
+    let mut viqr = UkEngine::new();
+    viqr.set_input_method(InputMethodId::Viqr);
+    for (keys, expected) in [
+        ("tie^'ng", "tiếng"),
+        ("vie^.t", "việt"),
+        ("ddi", "đi"),
+        ("a\\.", "a."),
+    ] {
+        viqr.reset();
+        assert_eq!(type_seq(&mut viqr, keys), expected, "viqr keys={keys:?}");
+    }
+
+    let mut msvi = UkEngine::new();
+    msvi.set_input_method(InputMethodId::MicrosoftVi);
+    // Smoke-check digit 1=ă, 2=â, 3=ê, 4=ô, 5=`, 6=?, 7=~, 8=', 9=., 0=đ
+    assert_eq!(type_seq(&mut msvi, "0"), "đ");
+}
+
+#[test]
+fn user_defined_keymap_from_repo_root() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("keymap.txt");
+    let entries = load_keymap_file(&path).expect("load keymap.txt");
+    assert!(!entries.is_empty());
+
+    let mut e = UkEngine::new();
+    e.set_user_keymap(&entries);
+    assert_eq!(type_seq(&mut e, "tieengs"), "tiếng");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ddi"), "đi");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "duowng"), "dương");
+
+    // Round-trip save/load
+    let tmp = std::env::temp_dir().join("neounikey_test_keymap.txt");
+    save_keymap_file(&tmp, &entries).expect("save keymap");
+    let reloaded = load_keymap_file(&tmp).expect("reload keymap");
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(entries, reloaded);
+
+    let parsed = parse_keymap_str("Z = Tone0\nS = Tone1\n");
+    assert_eq!(parsed.len(), 2);
+}
+
+#[test]
+fn macro_table_v0_v1_and_engine_expansion() {
+    let tmp_v0 = std::env::temp_dir().join("neounikey_test_macro_v0.txt");
+    let tmp_v1 = std::env::temp_dir().join("neounikey_test_macro_v1.txt");
+    std::fs::write(&tmp_v0, "vn:Vie^.t Nam\nchx:cha`o\n").unwrap();
+
+    let mut mt = MacroTable::new();
+    assert!(mt.load_from_file(&tmp_v0).is_ok());
+    let _ = std::fs::remove_file(&tmp_v0);
+
+    // Lookup case-insensitive + auto-upcase
+    let lookup = |k: &str, auto_up: bool| {
+        let ki = decode_to_internal(CharsetId::Utf8, k.as_bytes());
+        let vi = mt.lookup_with_case(&ki, auto_up).expect("macro found");
+        String::from_utf8(encode_internal_slice(CharsetId::Utf8, &vi)).unwrap()
+    };
+    assert_eq!(lookup("vn", true), "Việt Nam");
+    assert_eq!(lookup("VN", true), "VIỆT NAM");
+    assert_eq!(lookup("chx", true), "chào");
+    assert_eq!(lookup("Chx", true), "Chào");
+    assert_eq!(lookup("CHX", true), "CHÀO");
+    assert_eq!(lookup("CHX", false), "chào");
+
+    // Save v1 UTF-8 and reload
+    mt.save_to_file(&tmp_v1).unwrap();
+    let mut mt2 = MacroTable::new();
+    assert!(mt2.load_from_file(&tmp_v1).is_ok());
+    let _ = std::fs::remove_file(&tmp_v1);
+    let ki = decode_to_internal(CharsetId::Utf8, b"chx");
+    let vi = mt2.lookup_with_case(&ki, false).unwrap();
+    assert_eq!(String::from_utf8(encode_internal_slice(CharsetId::Utf8, &vi)).unwrap(), "chào");
+
+    // Engine expansion on space
+    let mut e = new_telex();
+    e.options.macro_enabled = true;
+    e.options.auto_upcase_macro = true;
+    e.macros = mt2;
+    assert_eq!(type_seq(&mut e, "vn "), "Việt Nam ");
+    assert_eq!(type_seq(&mut e, "CHX "), "CHÀO ");
+}
+
+#[test]
+fn charsets_round_trip_and_options() {
+    let sample = "Tôi yêu Tiếng Việt! Đặng Thị Mỹ Hạnh. ẮẰẲẴẶẤẦẨẪẬẾỀỂỄỆỐỒỔỖỘỚỜỞỠỢỨỪỬỮỰĐđ";
+    let utf16_in: Vec<u8> = sample.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let opts = ConvertOptions::default();
+
+    let round_trip_charsets = [
+        CharsetId::Unicode,
+        CharsetId::UnicodeComp,
+        CharsetId::Utf8,
+        CharsetId::XUtf8,
+        CharsetId::NcrDec,
+        CharsetId::NcrHex,
+        CharsetId::UnicodeCString,
+        CharsetId::WinCp1258,
+        CharsetId::Viqr,
+        CharsetId::Tcvn3,
+        CharsetId::VniWin,
+        CharsetId::Viscii,
+        CharsetId::Vps,
+        CharsetId::BkHcm1,
+        CharsetId::BkHcm2,
+        CharsetId::VietwareF,
+        CharsetId::VietwareX,
+    ];
+
+    for cs in round_trip_charsets {
+        let encoded = convert_bytes(CharsetId::Unicode, cs, &utf16_in, opts);
+        let decoded = convert_bytes(cs, CharsetId::Unicode, &encoded, opts);
+        let out_u16: Vec<u16> = decoded
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let out_str = String::from_utf16(&out_u16).unwrap();
+        // TCVN3/VietwareF/BKHCM1/VISCII/VPS have shared/missing uppercase slots in UniKeyNT's tables
+        if matches!(
+            cs,
+            CharsetId::Tcvn3
+                | CharsetId::VietwareF
+                | CharsetId::BkHcm1
+                | CharsetId::Viscii
+                | CharsetId::Vps
+        ) {
+            if matches!(cs, CharsetId::Viscii | CharsetId::Vps | CharsetId::BkHcm1) {
+                // Verify lowercase Vietnamese text round-trips bit-exact in VISCII, VPS, and BKHCM1
+                let low = "tôi yêu tiếng việt! đặng thị mỹ hạnh. ắằẳẵặấầẩẫậếềểễệốồổỗộớờởỡợứừửữựđ";
+                let low_u16: Vec<u8> = low.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+                let enc = convert_bytes(CharsetId::Unicode, cs, &low_u16, opts);
+                let dec = convert_bytes(cs, CharsetId::Unicode, &enc, opts);
+                let got = String::from_utf16(
+                    &dec.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>(),
+                )
+                .unwrap();
+                assert_eq!(got, low, "{cs:?} lowercase round-trip failed");
+            } else {
+                assert_eq!(
+                    out_str.to_lowercase(),
+                    sample.to_lowercase(),
+                    "case-folded round-trip failed for {cs:?}"
+                );
+            }
+        } else {
+            assert_eq!(out_str, sample, "round-trip failed for {cs:?}");
+        }
+    }
+
+    // Transform options: upper, lower, remove_tone
+    let mut upper_opts = opts;
+    upper_opts.to_upper = true;
+    let upper_utf8 = convert_bytes(CharsetId::Utf8, CharsetId::Utf8, "tiếng việt đặng".as_bytes(), upper_opts);
+    assert_eq!(String::from_utf8(upper_utf8).unwrap(), "TIẾNG VIỆT ĐẶNG");
+
+    let mut lower_opts = opts;
+    lower_opts.to_lower = true;
+    let lower_utf8 = convert_bytes(CharsetId::Utf8, CharsetId::Utf8, "TIẾNG VIỆT ĐẶNG".as_bytes(), lower_opts);
+    assert_eq!(String::from_utf8(lower_utf8).unwrap(), "tiếng việt đặng");
+
+    let mut strip_opts = opts;
+    strip_opts.remove_tone = true;
+    let stripped = convert_bytes(CharsetId::Utf8, CharsetId::Utf8, "Tiếng Việt Đặng".as_bytes(), strip_opts);
+    assert_eq!(String::from_utf8(stripped).unwrap(), "Tieng Viet Dang");
+
+    // Atomic convert_file test (UTF-8 -> Unicode UTF-16LE with BOM)
+    let tmp_in = std::env::temp_dir().join("neounikey_conv_in.txt");
+    let tmp_out = std::env::temp_dir().join("neounikey_conv_out.txt");
+    std::fs::write(&tmp_in, "Xin chào Việt Nam").unwrap();
+    convert_file(CharsetId::Utf8, CharsetId::Unicode, &tmp_in, &tmp_out, opts).unwrap();
+    let out_bytes = std::fs::read(&tmp_out).unwrap();
+    let _ = std::fs::remove_file(&tmp_in);
+    let _ = std::fs::remove_file(&tmp_out);
+    assert_eq!(&out_bytes[..2], &[0xFF, 0xFE]);
+    let u16s: Vec<u16> = out_bytes[2..]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    assert_eq!(String::from_utf16(&u16s).unwrap(), "Xin chào Việt Nam");
+}
+
+#[test]
+fn rtf_font_table_and_text_conversion() {
+    let rtf_in = concat!(
+        r"{\rtf1\ansi\ansicpg1252",
+        r"{\fonttbl{\f0\fcharset0 Times New Roman;}}",
+        r"{\*\generator TestGen;}",
+        r"Ti\u7871?ng Vi\u7879?t}"
+    );
+    let opts = ConvertOptions::default();
+
+    // Unicode -> TCVN3
+    let rtf_tcvn = convert_rtf(CharsetId::Unicode, CharsetId::Tcvn3, rtf_in.as_bytes(), opts);
+    let s_tcvn = String::from_utf8_lossy(&rtf_tcvn);
+    assert!(s_tcvn.contains(".VnTime"), "expected .VnTime in {s_tcvn}");
+    assert!(s_tcvn.contains(r"{\*\generator TestGen;}"), "metadata should remain intact");
+
+    // TCVN3 -> Unicode round-trip
+    let rtf_back = convert_rtf(CharsetId::Tcvn3, CharsetId::Unicode, &rtf_tcvn, opts);
+    let s_back = String::from_utf8_lossy(&rtf_back);
+    assert!(s_back.contains("Times New Roman"), "expected Times New Roman in {s_back}");
+    assert!(s_back.contains(r"\u7871?"), "expected \\u7871? in {s_back}");
+    assert!(s_back.contains(r"\u7879?"), "expected \\u7879? in {s_back}");
+}
+
+#[test]
+fn process_state_and_user_pref_validation() {
+    let tmp = std::env::temp_dir().join("neounikey_proc_state.txt");
+    let mut store = ProcessStateStore::new();
+    store.set_for_pid(100, "notepad.exe", true);
+    store.set_for_pid(200, "code.exe", false);
+    store.save(&tmp).unwrap();
+
+    let mut loaded = ProcessStateStore::new();
+    loaded.load(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(loaded.get_for_pid(999, "NOTEPAD.EXE"), Some(true));
+    assert_eq!(loaded.get_for_pid(999, "CODE.EXE"), Some(false));
+    assert_eq!(loaded.get_for_pid(999, "UNKNOWN.EXE"), None);
+
+    let mut pref = UserPref {
+        code_table: 9999,
+        switch_key: 42,
+        input_method: -5,
+        macro_path: String::new(),
+        ..UserPref::default()
+    };
+    pref.validate();
+    assert_eq!(pref.code_table, CharsetId::Unicode as i32);
+    assert_eq!(pref.switch_key, 0);
+    assert_eq!(pref.input_method, InputMethodId::Telex as i32);
+    assert!(!pref.macro_path.is_empty());
+}

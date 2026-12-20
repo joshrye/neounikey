@@ -1,0 +1,11 @@
+/target
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+UniKeyNT.exe
+uk_process_state.txt
+unikey-log.txt

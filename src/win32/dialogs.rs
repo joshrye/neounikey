@@ -1,0 +1,1287 @@
+//! Programmatic Win32 GUI dialogs for NeoUnikey (faithful to UniKeyNT 4.6 RC2).
+//!
+//! Includes:
+//! - Main Control Panel (`CKeyDlg` / `CExpandDialog`)
+//! - Toolkit Converter (`CToolkitDlg`)
+//! - Macro Editor (`CMacroDlg`)
+//! - User-defined KeyMap Editor (`CKeyMapDlg`)
+//! - About Dialog (`CAboutDlg`)
+
+use std::path::Path;
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
+
+use crate::charsets::{
+    CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
+};
+use crate::config::{UserPref, default_keymap_path, default_macro_path, save_to_registry};
+use crate::input_method::{
+    INPUT_METHODS, InputMethodId, KeyMapEntry, builtin_keymap_entries, load_keymap_file,
+    save_keymap_file,
+};
+use crate::macro_table::MacroTable;
+use crate::rtf::convert_rtf_file;
+use crate::tables::KEY_COMMANDS;
+use crate::win32::clipboard::convert_clipboard;
+use crate::win32::hooks;
+use crate::win32::*;
+
+// Control IDs matching UniKeyNT resources
+const IDC_CODETABLE: usize = 1002;
+const IDC_INPUTMETHOD: usize = 1042;
+const IDC_KEYMAP_BTN: usize = 1105;
+const IDC_SW_CTRLSHIFT: usize = 1004;
+const IDC_SW_ALTZ: usize = 1005;
+const IDC_CLOSE: usize = 1;
+const IDC_EXIT: usize = 1014;
+const IDC_EXPAND: usize = 1023;
+const IDC_FREE_MARKING: usize = 1010;
+const IDC_MODERN_STYLE: usize = 1020;
+const IDC_UNI_CLIP: usize = 1070;
+const IDC_SPELL_CHECK: usize = 1117;
+const IDC_AUTO_RESTORE: usize = 1115;
+const IDC_NOTIFICATION: usize = 1118;
+const IDC_SOUND_SWITCH: usize = 1119;
+const IDC_MACRO_EN: usize = 1046;
+const IDC_ALWAYS_MACRO: usize = 1113;
+const IDC_MACRO_BTN: usize = 1055;
+const IDC_SHOW_DLG: usize = 1001;
+const IDC_AUTO_START: usize = 1040;
+const IDC_PER_APP: usize = 1041;
+const IDC_VIET_GUI: usize = 1026;
+const IDC_HELP: usize = 1013;
+const IDC_ABOUT: usize = 1008;
+const IDC_DEFAULT: usize = 1019;
+
+// Toolkit IDs
+const IDC_TK_SRC: usize = 1045;
+const IDC_TK_DST: usize = 1050;
+const IDC_TK_SWAP: usize = 1073;
+const IDC_TK_CLIP: usize = 1046;
+const IDC_TK_IN_EDIT: usize = 1043;
+const IDC_TK_IN_BROWSE: usize = 1044;
+const IDC_TK_OUT_EDIT: usize = 1047;
+const IDC_TK_OUT_BROWSE: usize = 1048;
+const IDC_TK_CONVERT: usize = 1049;
+const IDC_TK_UPPER: usize = 1074;
+const IDC_TK_LOWER: usize = 1075;
+const IDC_TK_NOTONE: usize = 1077;
+const IDC_TK_NORTF: usize = 1078;
+const IDC_TK_MINFONT: usize = 1079;
+
+// Macro dialog IDs
+const IDC_MC_KEY: usize = 1057;
+const IDC_MC_VAL: usize = 1058;
+const IDC_MC_LIST: usize = 1056;
+const IDC_MC_ADD: usize = 1061;
+const IDC_MC_DEL: usize = 1062;
+const IDC_MC_LOAD: usize = 1086;
+const IDC_MC_DEFAULT: usize = 1087;
+const IDC_MC_AUTOUP: usize = 1046;
+const IDC_MC_PATH: usize = 1088;
+const IDC_MC_CANCEL: usize = 2;
+
+// KeyMap dialog IDs
+const IDC_KM_BUILTIN: usize = 1096;
+const IDC_KM_LOAD_BUILTIN: usize = 1097;
+const IDC_KM_ACTION: usize = 1093;
+const IDC_KM_KEY: usize = 1094;
+const IDC_KM_ADD: usize = 1095;
+const IDC_KM_CHANGE: usize = 1106;
+const IDC_KM_LIST: usize = 1091;
+const IDC_KM_LOAD_FILE: usize = 1099;
+const IDC_KM_SAVE_FILE: usize = 1100;
+const IDC_KM_DEL: usize = 1098;
+const IDC_KM_DEL_ALL: usize = 1111;
+const IDC_KM_UP: usize = 1107;
+const IDC_KM_DOWN: usize = 1110;
+const IDC_KM_CANCEL: usize = 2;
+
+struct UiState {
+    hwnd_main_parent: HWND,
+    hwnd_config: HWND,
+    hwnd_toolkit: HWND,
+    hwnd_macro: HWND,
+    hwnd_keymap: HWND,
+    hwnd_about: HWND,
+    font: HFONT,
+    pref: UserPref,
+    expanded: bool,
+    macro_edit: MacroTable,
+    macro_path: String,
+    keymap_edit: Vec<KeyMapEntry>,
+}
+
+unsafe impl Send for UiState {}
+
+fn ui_lock() -> &'static Mutex<UiState> {
+    static ST: OnceLock<Mutex<UiState>> = OnceLock::new();
+    ST.get_or_init(|| {
+        Mutex::new(UiState {
+            hwnd_main_parent: ptr::null_mut(),
+            hwnd_config: ptr::null_mut(),
+            hwnd_toolkit: ptr::null_mut(),
+            hwnd_macro: ptr::null_mut(),
+            hwnd_keymap: ptr::null_mut(),
+            hwnd_about: ptr::null_mut(),
+            font: ptr::null_mut(),
+            pref: UserPref::default(),
+            expanded: true,
+            macro_edit: MacroTable::new(),
+            macro_path: default_macro_path().to_string_lossy().into_owned(),
+            keymap_edit: Vec::new(),
+        })
+    })
+}
+
+pub fn init_dialogs(hwnd_main_parent: HWND, pref: &UserPref) {
+    register_dialog_classes();
+    let mut ui = ui_lock().lock().unwrap();
+    ui.hwnd_main_parent = hwnd_main_parent;
+    ui.pref = pref.clone();
+    if ui.font.is_null() {
+        ui.font = create_ui_font(-12, false);
+    }
+}
+
+pub fn sync_pref(pref: &UserPref) {
+    let mut ui = ui_lock().lock().unwrap();
+    ui.pref = pref.clone();
+}
+
+pub fn is_any_dialog_message(msg: &mut MSG) -> bool {
+    let hwnds = {
+        let ui = ui_lock().lock().unwrap();
+        [ui.hwnd_config, ui.hwnd_toolkit, ui.hwnd_macro, ui.hwnd_keymap, ui.hwnd_about]
+    };
+    for h in hwnds {
+        if !h.is_null() && unsafe { IsWindow(h) != 0 && IsDialogMessageW(h, msg) != 0 } {
+            return true;
+        }
+    }
+    false
+}
+
+fn register_class(name: &str, proc: WNDPROC) {
+    let wname = to_wide(name);
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as UINT,
+        style: 0,
+        lpfnWndProc: proc,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance(),
+        hIcon: ptr::null_mut(),
+        hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW as LPCWSTR) },
+        hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
+        lpszMenuName: ptr::null(),
+        lpszClassName: wname.as_ptr(),
+        hIconSm: ptr::null_mut(),
+    };
+    unsafe { RegisterClassExW(&wc) };
+}
+
+fn register_dialog_classes() {
+    register_class("NeoUnikeyConfigDlg", Some(config_wnd_proc));
+    register_class("NeoUnikeyToolkitDlg", Some(toolkit_wnd_proc));
+    register_class("NeoUnikeyMacroDlg", Some(macro_wnd_proc));
+    register_class("NeoUnikeyKeyMapDlg", Some(keymap_wnd_proc));
+    register_class("NeoUnikeyAboutDlg", Some(about_wnd_proc));
+}
+
+fn center_window(w: i32, h: i32) -> (i32, i32) {
+    let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    (((sw - w) / 2).max(0), ((sh - h) / 2).max(0))
+}
+
+unsafe fn mk_ctrl(
+    parent: HWND,
+    font: HFONT,
+    class: &str,
+    text: &str,
+    style: DWORD,
+    ex_style: DWORD,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: usize,
+) -> HWND {
+    let wc = to_wide(class);
+    let wt = to_wide(text);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            wc.as_ptr(),
+            wt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | style,
+            x,
+            y,
+            w,
+            h,
+            parent,
+            id as HMENU,
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if !hwnd.is_null() && !font.is_null() {
+        unsafe { SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1) };
+    }
+    hwnd
+}
+
+unsafe fn cb_add(hwnd: HWND, text: &str) {
+    let w = to_wide(text);
+    unsafe { SendMessageW(hwnd, CB_ADDSTRING, 0, w.as_ptr() as LPARAM) };
+}
+
+unsafe fn lb_add(hwnd: HWND, text: &str) {
+    let w = to_wide(text);
+    unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, w.as_ptr() as LPARAM) };
+}
+
+unsafe fn set_chk(parent: HWND, id: usize, checked: bool) {
+    let h = unsafe { GetDlgItem_shim(parent, id) };
+    if !h.is_null() {
+        unsafe { SendMessageW(h, BM_SETCHECK, if checked { BST_CHECKED } else { BST_UNCHECKED }, 0) };
+    }
+}
+
+unsafe fn get_chk(parent: HWND, id: usize) -> bool {
+    let h = unsafe { GetDlgItem_shim(parent, id) };
+    !h.is_null() && unsafe { SendMessageW(h, BM_GETCHECK, 0, 0) } == BST_CHECKED as LRESULT
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetDlgItem(hDlg: HWND, nIDDlgItem: i32) -> HWND;
+}
+
+unsafe fn GetDlgItem_shim(parent: HWND, id: usize) -> HWND {
+    unsafe { GetDlgItem(parent, id as i32) }
+}
+
+// ============================================================================
+// Main Control Panel Dialog
+// ============================================================================
+
+pub fn show_config_dialog() {
+    let (existing, pref, font) = {
+        let ui = ui_lock().lock().unwrap();
+        (ui.hwnd_config, ui.pref.clone(), ui.font)
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+            BringWindowToTop(existing);
+        }
+        return;
+    }
+    let w = 480;
+    let h = 440;
+    let (x, y) = center_window(w, h);
+    let cls = to_wide("NeoUnikeyConfigDlg");
+    let title = to_wide("NeoUnikey 4.6 RC2");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    let vi = pref.viet_gui;
+    unsafe {
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Điều khiển" } else { "Settings" }, BS_GROUPBOX, 0, 12, 10, 326, 110, 0);
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Bảng mã:" } else { "Character set:" }, SS_LEFT, 0, 22, 34, 92, 20, 0);
+        let cb_cs = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 118, 30, 206, 220, IDC_CODETABLE);
+        let mut cs_idx = 0;
+        for (i, &(cid, name)) in TYPING_CHARSETS.iter().enumerate() {
+            cb_add(cb_cs, name);
+            if cid as i32 == pref.code_table {
+                cs_idx = i;
+            }
+        }
+        SendMessageW(cb_cs, CB_SETCURSEL, cs_idx, 0);
+
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Kiểu gõ:" } else { "Input method:" }, SS_LEFT, 0, 22, 62, 92, 20, 0);
+        let cb_im = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 118, 58, 170, 160, IDC_INPUTMETHOD);
+        let mut im_idx = 0;
+        for (i, &(mid, name)) in INPUT_METHODS.iter().enumerate() {
+            cb_add(cb_im, name);
+            if mid as i32 == pref.input_method {
+                im_idx = i;
+            }
+        }
+        SendMessageW(cb_im, CB_SETCURSEL, im_idx, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "...", BS_PUSHBUTTON | WS_TABSTOP, 0, 294, 58, 30, 23, IDC_KEYMAP_BTN);
+
+        mk_ctrl(hwnd, font, "STATIC", if vi { "Phím chuyển:" } else { "Switch key:" }, SS_LEFT, 0, 22, 90, 92, 20, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "CTRL + SHIFT", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, 118, 88, 108, 20, IDC_SW_CTRLSHIFT);
+        mk_ctrl(hwnd, font, "BUTTON", "ALT + Z", BS_AUTORADIOBUTTON | WS_TABSTOP, 0, 234, 88, 84, 20, IDC_SW_ALTZ);
+        set_chk(hwnd, IDC_SW_CTRLSHIFT, pref.switch_key == 0);
+        set_chk(hwnd, IDC_SW_ALTZ, pref.switch_key != 0);
+
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 352, 16, 104, 26, IDC_CLOSE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 352, 50, 104, 26, IDC_EXIT);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thu nhỏ" } else { "Contract" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 352, 84, 104, 26, IDC_EXPAND);
+
+        // Advanced options group
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn nâng cao" } else { "Advanced options" }, BS_GROUPBOX, 0, 12, 128, 444, 116, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép đặt dấu tự do" } else { "Allow typing with more freedom" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 150, 212, 20, IDC_FREE_MARKING);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Đặt dấu oà, uý (thay vì òa, úy)" } else { "Use oa`, uy' (instead of o`a, u'y)" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 174, 212, 20, IDC_MODERN_STYLE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Luôn sử dụng clipboard cho unicode" } else { "Always use clipboard for unicode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 198, 212, 20, IDC_UNI_CLIP);
+
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật kiểm tra chính tả" } else { "Enable spell check" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 150, 206, 20, IDC_SPELL_CHECK);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tự động khôi phục từ sai" } else { "Auto restore keys for invalid words" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 174, 206, 20, IDC_AUTO_RESTORE);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thông báo khi bật/tắt tiếng Việt" } else { "Show task notification" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 198, 206, 20, IDC_NOTIFICATION);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 240, 220, 206, 20, IDC_SOUND_SWITCH);
+
+        // Macro group
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX, 0, 12, 250, 218, 98, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 272, 198, 20, IDC_MACRO_EN);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 22, 294, 198, 20, IDC_ALWAYS_MACRO);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN);
+
+        // System group
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX, 0, 238, 250, 218, 98, 0);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 270, 200, 18, IDC_SHOW_DLG);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 289, 200, 18, IDC_AUTO_START);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 308, 200, 18, IDC_PER_APP);
+        mk_ctrl(hwnd, font, "BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 248, 327, 200, 18, IDC_VIET_GUI);
+
+        // Bottom row
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 12, 360, 96, 28, IDC_HELP);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 118, 360, 96, 28, IDC_ABOUT);
+        mk_ctrl(hwnd, font, "BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON | WS_TABSTOP, 0, 224, 360, 96, 28, IDC_DEFAULT);
+        mk_ctrl(hwnd, font, "STATIC", "https://www.unikey.org", SS_LEFT, 0, 332, 366, 130, 20, 0);
+
+        set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
+        set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
+        set_chk(hwnd, IDC_UNI_CLIP, pref.use_unicode_clipboard);
+        set_chk(hwnd, IDC_SPELL_CHECK, pref.spell_check_enabled);
+        set_chk(hwnd, IDC_AUTO_RESTORE, pref.auto_non_vn_restore);
+        set_chk(hwnd, IDC_NOTIFICATION, pref.notification);
+        set_chk(hwnd, IDC_SOUND_SWITCH, pref.sound_on_switch);
+        set_chk(hwnd, IDC_MACRO_EN, pref.macro_enabled);
+        set_chk(hwnd, IDC_ALWAYS_MACRO, pref.always_macro);
+        set_chk(hwnd, IDC_SHOW_DLG, pref.show_dlg);
+        set_chk(hwnd, IDC_AUTO_START, pref.auto_start);
+        set_chk(hwnd, IDC_PER_APP, pref.per_app_mode);
+        set_chk(hwnd, IDC_VIET_GUI, pref.viet_gui);
+        EnableWindow(GetDlgItem_shim(hwnd, IDC_AUTO_RESTORE), i32::from(pref.spell_check_enabled));
+        EnableWindow(GetDlgItem_shim(hwnd, IDC_ALWAYS_MACRO), i32::from(pref.macro_enabled));
+        EnableWindow(GetDlgItem_shim(hwnd, IDC_KEYMAP_BTN), i32::from(pref.input_method == InputMethodId::UserDefined as i32));
+    }
+    let mut ui = ui_lock().lock().unwrap();
+    ui.hwnd_config = hwnd;
+    ui.expanded = true;
+}
+
+unsafe fn apply_config_from_hwnd(hwnd: HWND) {
+    let mut pref = hooks::get_pref_snapshot();
+    let cs_sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_CODETABLE), CB_GETCURSEL, 0, 0) } as usize;
+    if let Some(&(cid, _)) = TYPING_CHARSETS.get(cs_sel) {
+        pref.code_table = cid as i32;
+    }
+    let im_sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_INPUTMETHOD), CB_GETCURSEL, 0, 0) } as usize;
+    if let Some(&(mid, _)) = INPUT_METHODS.get(im_sel) {
+        pref.input_method = mid as i32;
+    }
+    pref.switch_key = if unsafe { get_chk(hwnd, IDC_SW_ALTZ) } { 1 } else { 0 };
+    pref.free_marking = unsafe { get_chk(hwnd, IDC_FREE_MARKING) };
+    pref.modern_style = unsafe { get_chk(hwnd, IDC_MODERN_STYLE) };
+    pref.use_unicode_clipboard = unsafe { get_chk(hwnd, IDC_UNI_CLIP) };
+    pref.spell_check_enabled = unsafe { get_chk(hwnd, IDC_SPELL_CHECK) };
+    pref.auto_non_vn_restore = unsafe { get_chk(hwnd, IDC_AUTO_RESTORE) };
+    pref.notification = unsafe { get_chk(hwnd, IDC_NOTIFICATION) };
+    pref.sound_on_switch = unsafe { get_chk(hwnd, IDC_SOUND_SWITCH) };
+    pref.macro_enabled = unsafe { get_chk(hwnd, IDC_MACRO_EN) };
+    pref.always_macro = unsafe { get_chk(hwnd, IDC_ALWAYS_MACRO) };
+    pref.show_dlg = unsafe { get_chk(hwnd, IDC_SHOW_DLG) };
+    pref.auto_start = unsafe { get_chk(hwnd, IDC_AUTO_START) };
+    pref.per_app_mode = unsafe { get_chk(hwnd, IDC_PER_APP) };
+    pref.viet_gui = unsafe { get_chk(hwnd, IDC_VIET_GUI) };
+
+    hooks::update_pref(&pref);
+    save_to_registry(&pref);
+    let mut ui = ui_lock().lock().unwrap();
+    ui.pref = pref;
+}
+
+unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp & 0xFFFF;
+            let notif = ((wp >> 16) & 0xFFFF) as u16;
+            match id {
+                IDC_CLOSE => {
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                IDC_EXIT => {
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    let parent = ui_lock().lock().unwrap().hwnd_main_parent;
+                    unsafe { DestroyWindow(hwnd) };
+                    if !parent.is_null() {
+                        unsafe { PostMessageW(parent, WM_CLOSE, 0, 0) };
+                    }
+                    return 0;
+                }
+                IDC_EXPAND => {
+                    let (expanded, vi) = {
+                        let mut ui = ui_lock().lock().unwrap();
+                        ui.expanded = !ui.expanded;
+                        (ui.expanded, ui.pref.viet_gui)
+                    };
+                    let new_h = if expanded { 440 } else { 166 };
+                    unsafe {
+                        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, 480, new_h, SWP_NOMOVE | SWP_NOZORDER);
+                        set_window_text(
+                            GetDlgItem_shim(hwnd, IDC_EXPAND),
+                            if expanded {
+                                if vi { "Thu nhỏ" } else { "Contract" }
+                            } else if vi {
+                                "Mở rộng"
+                            } else {
+                                "Expand"
+                            },
+                        );
+                    }
+                    return 0;
+                }
+                IDC_CODETABLE | IDC_INPUTMETHOD if notif == CBN_SELCHANGE => {
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    let im_idx = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_INPUTMETHOD), CB_GETCURSEL, 0, 0) } as usize;
+                    let is_user = INPUT_METHODS.get(im_idx).map(|&(m, _)| m == InputMethodId::UserDefined).unwrap_or(false);
+                    unsafe { EnableWindow(GetDlgItem_shim(hwnd, IDC_KEYMAP_BTN), i32::from(is_user)) };
+                    return 0;
+                }
+                IDC_SPELL_CHECK => {
+                    let en = unsafe { get_chk(hwnd, IDC_SPELL_CHECK) };
+                    unsafe { EnableWindow(GetDlgItem_shim(hwnd, IDC_AUTO_RESTORE), i32::from(en)) };
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    return 0;
+                }
+                IDC_MACRO_EN => {
+                    let en = unsafe { get_chk(hwnd, IDC_MACRO_EN) };
+                    unsafe { EnableWindow(GetDlgItem_shim(hwnd, IDC_ALWAYS_MACRO), i32::from(en)) };
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    return 0;
+                }
+                IDC_KEYMAP_BTN => {
+                    show_keymap_dialog();
+                    return 0;
+                }
+                IDC_MACRO_BTN => {
+                    show_macro_dialog();
+                    return 0;
+                }
+                IDC_ABOUT => {
+                    show_about_dialog();
+                    return 0;
+                }
+                IDC_HELP => {
+                    let op = to_wide("open");
+                    let url = to_wide("https://www.unikey.org/support/ukmanual.html");
+                    unsafe { ShellExecuteW(hwnd, op.as_ptr(), url.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
+                    return 0;
+                }
+                IDC_DEFAULT => {
+                    let def = UserPref::default();
+                    hooks::update_pref(&def);
+                    save_to_registry(&def);
+                    ui_lock().lock().unwrap().pref = def;
+                    unsafe { DestroyWindow(hwnd) };
+                    show_config_dialog();
+                    return 0;
+                }
+                IDC_VIET_GUI => {
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    unsafe { DestroyWindow(hwnd) };
+                    show_config_dialog();
+                    return 0;
+                }
+                IDC_SW_CTRLSHIFT | IDC_SW_ALTZ | IDC_FREE_MARKING | IDC_MODERN_STYLE
+                | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_SOUND_SWITCH
+                | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_AUTO_START | IDC_PER_APP => {
+                    unsafe { apply_config_from_hwnd(hwnd) };
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_CLOSE => {
+            unsafe { apply_config_from_hwnd(hwnd) };
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            ui_lock().lock().unwrap().hwnd_config = ptr::null_mut();
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+// ============================================================================
+// Toolkit Converter Dialog
+// ============================================================================
+
+pub fn show_toolkit_dialog() {
+    let (existing, pref, font) = {
+        let ui = ui_lock().lock().unwrap();
+        (ui.hwnd_toolkit, ui.pref.clone(), ui.font)
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+            BringWindowToTop(existing);
+        }
+        return;
+    }
+    let w = 480;
+    let h = 360;
+    let (x, y) = center_window(w, h);
+    let cls = to_wide("NeoUnikeyToolkitDlg");
+    let title = to_wide("UniKey Toolkit");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        mk_ctrl(hwnd, font, "BUTTON", "Character set", BS_GROUPBOX, 0, 12, 10, 260, 122, 0);
+        mk_ctrl(hwnd, font, "STATIC", "Source:", SS_LEFT, 0, 22, 34, 68, 20, 0);
+        let cb_src = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 96, 30, 166, 200, IDC_TK_SRC);
+        for &(_, name) in INPUT_CHARSETS {
+            cb_add(cb_src, name);
+        }
+        SendMessageW(cb_src, CB_SETCURSEL, pref.in_conv_charset.max(0) as usize, 0);
+
+        mk_ctrl(hwnd, font, "STATIC", "Destination:", SS_LEFT, 0, 22, 62, 68, 20, 0);
+        let cb_dst = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 96, 58, 166, 200, IDC_TK_DST);
+        for &(_, name) in OUTPUT_CHARSETS {
+            cb_add(cb_dst, name);
+        }
+        SendMessageW(cb_dst, CB_SETCURSEL, pref.out_conv_charset.max(0) as usize, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "Swap charset", BS_PUSHBUTTON | WS_TABSTOP, 0, 96, 92, 118, 26, IDC_TK_SWAP);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Options", BS_GROUPBOX, 0, 282, 10, 174, 122, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "To upper case", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 294, 30, 154, 18, IDC_TK_UPPER);
+        mk_ctrl(hwnd, font, "BUTTON", "To lower case", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 294, 50, 154, 18, IDC_TK_LOWER);
+        mk_ctrl(hwnd, font, "BUTTON", "Remove tone marks", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 294, 70, 154, 18, IDC_TK_NOTONE);
+        mk_ctrl(hwnd, font, "BUTTON", "Do not use rich text", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 294, 90, 154, 18, IDC_TK_NORTF);
+        mk_ctrl(hwnd, font, "BUTTON", "Use minimal font set", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 294, 110, 154, 18, IDC_TK_MINFONT);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Convert clipboard", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 14, 142, 160, 22, IDC_TK_CLIP);
+        set_chk(hwnd, IDC_TK_CLIP, pref.clipboard_convert);
+
+        mk_ctrl(hwnd, font, "BUTTON", "File", BS_GROUPBOX, 0, 12, 172, 444, 100, 0);
+        mk_ctrl(hwnd, font, "STATIC", "Input:", SS_LEFT, 0, 22, 198, 52, 20, 0);
+        mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 194, 316, 22, IDC_TK_IN_EDIT);
+        mk_ctrl(hwnd, font, "BUTTON", "...", BS_PUSHBUTTON | WS_TABSTOP, 0, 400, 193, 44, 24, IDC_TK_IN_BROWSE);
+
+        mk_ctrl(hwnd, font, "STATIC", "Output:", SS_LEFT, 0, 22, 228, 52, 20, 0);
+        mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 224, 316, 22, IDC_TK_OUT_EDIT);
+        mk_ctrl(hwnd, font, "BUTTON", "...", BS_PUSHBUTTON | WS_TABSTOP, 0, 400, 223, 44, 24, IDC_TK_OUT_BROWSE);
+        mk_ctrl(hwnd, font, "STATIC", "Only plain text and Rich Text Format are supported", SS_LEFT, 0, 78, 250, 320, 18, 0);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Convert", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT);
+        mk_ctrl(hwnd, font, "BUTTON", "Close", BS_PUSHBUTTON | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE);
+
+        let file_en = i32::from(!pref.clipboard_convert);
+        for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
+            EnableWindow(GetDlgItem_shim(hwnd, cid), file_en);
+        }
+    }
+    ui_lock().lock().unwrap().hwnd_toolkit = hwnd;
+}
+
+unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp & 0xFFFF;
+            match id {
+                IDC_TK_CLIP => {
+                    let clip = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
+                    let en = i32::from(!clip);
+                    for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
+                        unsafe { EnableWindow(GetDlgItem_shim(hwnd, cid), en) };
+                    }
+                    return 0;
+                }
+                IDC_TK_UPPER => {
+                    if unsafe { get_chk(hwnd, IDC_TK_UPPER) } {
+                        unsafe { set_chk(hwnd, IDC_TK_LOWER, false) };
+                    }
+                    return 0;
+                }
+                IDC_TK_LOWER => {
+                    if unsafe { get_chk(hwnd, IDC_TK_LOWER) } {
+                        unsafe { set_chk(hwnd, IDC_TK_UPPER, false) };
+                    }
+                    return 0;
+                }
+                IDC_TK_NORTF => {
+                    let no_rtf = unsafe { get_chk(hwnd, IDC_TK_NORTF) };
+                    unsafe { EnableWindow(GetDlgItem_shim(hwnd, IDC_TK_MINFONT), i32::from(!no_rtf)) };
+                    return 0;
+                }
+                IDC_TK_SWAP => {
+                    let s = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_GETCURSEL, 0, 0) } as usize;
+                    let d = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_GETCURSEL, 0, 0) } as usize;
+                    if let (Some(&(src_id, _)), Some(&(dst_id, _))) = (INPUT_CHARSETS.get(s), OUTPUT_CHARSETS.get(d)) {
+                        if let Some(new_s) = INPUT_CHARSETS.iter().position(|&(c, _)| c == dst_id) {
+                            unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_SETCURSEL, new_s, 0) };
+                        }
+                        if let Some(new_d) = OUTPUT_CHARSETS.iter().position(|&(c, _)| c == src_id) {
+                            unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_SETCURSEL, new_d, 0) };
+                        }
+                    }
+                    return 0;
+                }
+                IDC_TK_IN_BROWSE => {
+                    if let Some(path) = open_file_dialog(
+                        hwnd,
+                        "Select input file",
+                        &[("Plain text (*.txt)", "*.txt"), ("Rich Text Format (*.rtf)", "*.rtf"), ("All files (*.*)", "*.*")],
+                    ) {
+                        unsafe { set_window_text(GetDlgItem_shim(hwnd, IDC_TK_IN_EDIT), &path) };
+                    }
+                    return 0;
+                }
+                IDC_TK_OUT_BROWSE => {
+                    if let Some(path) = save_file_dialog(
+                        hwnd,
+                        "Select output file",
+                        "txt",
+                        &[("Plain text (*.txt)", "*.txt"), ("Rich Text Format (*.rtf)", "*.rtf"), ("All files (*.*)", "*.*")],
+                    ) {
+                        unsafe { set_window_text(GetDlgItem_shim(hwnd, IDC_TK_OUT_EDIT), &path) };
+                    }
+                    return 0;
+                }
+                IDC_TK_CONVERT => {
+                    let s = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_SRC), CB_GETCURSEL, 0, 0) } as usize;
+                    let d = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_TK_DST), CB_GETCURSEL, 0, 0) } as usize;
+                    let (Some(&(in_cs, _)), Some(&(out_cs, _))) = (INPUT_CHARSETS.get(s), OUTPUT_CHARSETS.get(d)) else {
+                        msg_box(hwnd, "You must specify input and output charsets", "Invalid operation", MB_ICONWARNING);
+                        return 0;
+                    };
+                    let opts = ConvertOptions {
+                        viqr_esc: false,
+                        smart_viqr: true,
+                        to_upper: unsafe { get_chk(hwnd, IDC_TK_UPPER) },
+                        to_lower: unsafe { get_chk(hwnd, IDC_TK_LOWER) },
+                        remove_tone: unsafe { get_chk(hwnd, IDC_TK_NOTONE) },
+                        no_rich_text: unsafe { get_chk(hwnd, IDC_TK_NORTF) },
+                        min_font_set: unsafe { get_chk(hwnd, IDC_TK_MINFONT) },
+                    };
+                    let mut pref = hooks::get_pref_snapshot();
+                    pref.in_conv_charset = s as i32;
+                    pref.out_conv_charset = d as i32;
+                    pref.clipboard_convert = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
+                    hooks::update_pref(&pref);
+                    save_to_registry(&pref);
+
+                    if pref.clipboard_convert {
+                        match convert_clipboard(hwnd, in_cs, out_cs, opts) {
+                            Ok(()) => msg_box(hwnd, "Successfully converted", "Result", MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
+                        };
+                    } else {
+                        let in_p = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_TK_IN_EDIT)) };
+                        let out_p = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_TK_OUT_EDIT)) };
+                        if in_p.is_empty() {
+                            msg_box(hwnd, "You must provide an input file", "Invalid operation", MB_ICONWARNING);
+                            return 0;
+                        }
+                        if out_p.is_empty() {
+                            msg_box(hwnd, "You must provide an output file", "Invalid operation", MB_ICONWARNING);
+                            return 0;
+                        }
+                        let is_rtf = !opts.no_rich_text && in_p.to_ascii_uppercase().ends_with(".RTF");
+                        let res = if is_rtf {
+                            convert_rtf_file(in_cs, out_cs, Path::new(&in_p), Path::new(&out_p), opts)
+                        } else {
+                            convert_file(in_cs, out_cs, Path::new(&in_p), Path::new(&out_p), opts)
+                        };
+                        match res {
+                            Ok(()) => msg_box(hwnd, "Successfully converted", "Result", MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, e.message(), "Error", MB_ICONERROR),
+                        };
+                    }
+                    return 0;
+                }
+                IDC_CLOSE => {
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            ui_lock().lock().unwrap().hwnd_toolkit = ptr::null_mut();
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+// ============================================================================
+// Macro Editor Dialog
+// ============================================================================
+
+pub fn show_macro_dialog() {
+    let (existing, pref, font) = {
+        let mut ui = ui_lock().lock().unwrap();
+        ui.macro_path = pref_macro_path(&ui.pref);
+        let mut mt = MacroTable::new();
+        let _ = mt.load_from_file(Path::new(&ui.macro_path));
+        ui.macro_edit = mt;
+        (ui.hwnd_macro, ui.pref.clone(), ui.font)
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+        }
+        return;
+    }
+    let w = 520;
+    let h = 370;
+    let (x, y) = center_window(w, h);
+    let cls = to_wide("NeoUnikeyMacroDlg");
+    let title = to_wide("Macro Definition");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        mk_ctrl(hwnd, font, "STATIC", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
+        mk_ctrl(hwnd, font, "STATIC", "With:  (VIQR format)", SS_LEFT, 0, 104, 10, 260, 18, 0);
+        mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
+        mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 300, 22, IDC_MC_VAL);
+
+        mk_ctrl(hwnd, font, "LISTBOX", "", LBS_NOTIFY | LBS_USETABSTOPS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 392, 190, IDC_MC_LIST);
+
+        mk_ctrl(hwnd, font, "BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 416, 60, 84, 26, IDC_CLOSE);
+        mk_ctrl(hwnd, font, "BUTTON", "Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, 416, 94, 84, 26, IDC_MC_CANCEL);
+        mk_ctrl(hwnd, font, "BUTTON", "Add", BS_PUSHBUTTON | WS_TABSTOP, 0, 416, 178, 84, 26, IDC_MC_ADD);
+        mk_ctrl(hwnd, font, "BUTTON", "Delete", BS_PUSHBUTTON | WS_TABSTOP, 0, 416, 212, 84, 26, IDC_MC_DEL);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Auto upcase according to case of macro", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 12, 256, 360, 20, IDC_MC_AUTOUP);
+        set_chk(hwnd, IDC_MC_AUTOUP, pref.auto_upcase_macro);
+        mk_ctrl(hwnd, font, "STATIC", &pref_macro_path(&pref), SS_LEFT, 0, 12, 280, 488, 18, IDC_MC_PATH);
+        mk_ctrl(hwnd, font, "BUTTON", "Select file...", BS_PUSHBUTTON | WS_TABSTOP, 0, 12, 304, 120, 26, IDC_MC_LOAD);
+        mk_ctrl(hwnd, font, "BUTTON", "Select default", BS_PUSHBUTTON | WS_TABSTOP, 0, 144, 304, 120, 26, IDC_MC_DEFAULT);
+        refresh_macro_list(hwnd);
+    }
+    ui_lock().lock().unwrap().hwnd_macro = hwnd;
+}
+
+fn pref_macro_path(pref: &UserPref) -> String {
+    if pref.macro_path.is_empty() {
+        default_macro_path().to_string_lossy().into_owned()
+    } else {
+        pref.macro_path.clone()
+    }
+}
+
+unsafe fn refresh_macro_list(hwnd: HWND) {
+    let lb = unsafe { GetDlgItem_shim(hwnd, IDC_MC_LIST) };
+    unsafe { SendMessageW(lb, LB_RESETCONTENT, 0, 0) };
+    let ui = ui_lock().lock().unwrap();
+    for item in ui.macro_edit.items() {
+        let (k, v) = MacroTable::item_as_viqr(item);
+        unsafe { lb_add(lb, &format!("{k}\t{v}")) };
+    }
+}
+
+unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp & 0xFFFF;
+            let notif = ((wp >> 16) & 0xFFFF) as u16;
+            match id {
+                IDC_MC_ADD => {
+                    let k = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY)) };
+                    let v = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_MC_VAL)) };
+                    if !k.trim().is_empty() {
+                        ui_lock().lock().unwrap().macro_edit.add_from_strings(k.trim(), &v, CharsetId::Viqr);
+                        unsafe {
+                            refresh_macro_list(hwnd);
+                            set_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY), "");
+                            set_window_text(GetDlgItem_shim(hwnd, IDC_MC_VAL), "");
+                        }
+                    }
+                    return 0;
+                }
+                IDC_MC_DEL => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_MC_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        ui_lock().lock().unwrap().macro_edit.remove_index(sel as usize);
+                        unsafe { refresh_macro_list(hwnd) };
+                    }
+                    return 0;
+                }
+                IDC_MC_LIST if notif == LBN_SELCHANGE => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_MC_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        let pair = ui_lock()
+                            .lock()
+                            .unwrap()
+                            .macro_edit
+                            .items()
+                            .get(sel as usize)
+                            .map(MacroTable::item_as_viqr);
+                        if let Some((k, v)) = pair {
+                            unsafe {
+                                set_window_text(GetDlgItem_shim(hwnd, IDC_MC_KEY), &k);
+                                set_window_text(GetDlgItem_shim(hwnd, IDC_MC_VAL), &v);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+                IDC_MC_LOAD => {
+                    if let Some(p) = save_file_dialog(hwnd, "Select or create a macro file", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                        let mut ui = ui_lock().lock().unwrap();
+                        ui.macro_path = p.clone();
+                        let _ = ui.macro_edit.load_from_file(Path::new(&p));
+                        drop(ui);
+                        unsafe {
+                            set_window_text(GetDlgItem_shim(hwnd, IDC_MC_PATH), &p);
+                            refresh_macro_list(hwnd);
+                        }
+                    }
+                    return 0;
+                }
+                IDC_MC_DEFAULT => {
+                    let p = default_macro_path().to_string_lossy().into_owned();
+                    let mut ui = ui_lock().lock().unwrap();
+                    ui.macro_path = p.clone();
+                    let _ = ui.macro_edit.load_from_file(Path::new(&p));
+                    drop(ui);
+                    unsafe {
+                        set_window_text(GetDlgItem_shim(hwnd, IDC_MC_PATH), &p);
+                        refresh_macro_list(hwnd);
+                    }
+                    return 0;
+                }
+                IDC_CLOSE => {
+                    let auto_up = unsafe { get_chk(hwnd, IDC_MC_AUTOUP) };
+                    let (path, res) = {
+                        let ui = ui_lock().lock().unwrap();
+                        (ui.macro_path.clone(), ui.macro_edit.save_to_file(Path::new(&ui.macro_path)))
+                    };
+                    if let Err(e) = res {
+                        msg_box(hwnd, &e, "Attention", MB_ICONWARNING);
+                        return 0;
+                    }
+                    let mut pref = hooks::get_pref_snapshot();
+                    pref.macro_path = path.clone();
+                    pref.auto_upcase_macro = auto_up;
+                    hooks::update_pref(&pref);
+                    hooks::reload_macros(&path);
+                    save_to_registry(&pref);
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                IDC_MC_CANCEL => {
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            ui_lock().lock().unwrap().hwnd_macro = ptr::null_mut();
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+// ============================================================================
+// User-Defined KeyMap Editor Dialog
+// ============================================================================
+
+pub fn show_keymap_dialog() {
+    let (existing, font) = {
+        let mut ui = ui_lock().lock().unwrap();
+        let entries = load_keymap_file(&default_keymap_path())
+            .unwrap_or_else(|_| builtin_keymap_entries(InputMethodId::Telex));
+        ui.keymap_edit = entries;
+        (ui.hwnd_keymap, ui.font)
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+        }
+        return;
+    }
+    let w = 480;
+    let h = 470;
+    let (x, y) = center_window(w, h);
+    let cls = to_wide("NeoUnikeyKeyMapDlg");
+    let title = to_wide("User-defined Input Method");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        mk_ctrl(hwnd, font, "BUTTON", "Built-in input methods", BS_GROUPBOX, 0, 12, 10, 340, 56, 0);
+        mk_ctrl(hwnd, font, "BUTTON", "Load this method", BS_PUSHBUTTON | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
+        let cb_bi = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 152, 32, 188, 160, IDC_KM_BUILTIN);
+        for &(mid, name) in INPUT_METHODS {
+            if mid != InputMethodId::UserDefined {
+                cb_add(cb_bi, name);
+            }
+        }
+        SendMessageW(cb_bi, CB_SETCURSEL, 0, 0);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Key definition", BS_GROUPBOX, 0, 12, 74, 340, 86, 0);
+        let cb_act = mk_ctrl(hwnd, font, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 22, 96, 318, 220, IDC_KM_ACTION);
+        for cmd in KEY_COMMANDS {
+            cb_add(cb_act, cmd.name);
+        }
+        SendMessageW(cb_act, CB_SETCURSEL, 0, 0);
+        mk_ctrl(hwnd, font, "STATIC", "Key:", SS_LEFT, 0, 22, 128, 36, 20, 0);
+        mk_ctrl(hwnd, font, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 62, 125, 48, 22, IDC_KM_KEY);
+        mk_ctrl(hwnd, font, "BUTTON", "Add", BS_PUSHBUTTON | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD);
+        mk_ctrl(hwnd, font, "BUTTON", "Change", BS_PUSHBUTTON | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE);
+
+        mk_ctrl(hwnd, font, "LISTBOX", "", LBS_NOTIFY | LBS_USETABSTOPS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 170, 340, 210, IDC_KM_LIST);
+
+        mk_ctrl(hwnd, font, "BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE);
+        mk_ctrl(hwnd, font, "BUTTON", "Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL);
+        mk_ctrl(hwnd, font, "BUTTON", "Load file...", BS_PUSHBUTTON | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE);
+        mk_ctrl(hwnd, font, "BUTTON", "Save as...", BS_PUSHBUTTON | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE);
+        mk_ctrl(hwnd, font, "BUTTON", "Delete", BS_PUSHBUTTON | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL);
+        mk_ctrl(hwnd, font, "BUTTON", "Delete all", BS_PUSHBUTTON | WS_TABSTOP, 0, 364, 352, 94, 26, IDC_KM_DEL_ALL);
+
+        mk_ctrl(hwnd, font, "BUTTON", "Move up", BS_PUSHBUTTON | WS_TABSTOP, 0, 12, 392, 110, 26, IDC_KM_UP);
+        mk_ctrl(hwnd, font, "BUTTON", "Move down", BS_PUSHBUTTON | WS_TABSTOP, 0, 134, 392, 110, 26, IDC_KM_DOWN);
+        refresh_keymap_list(hwnd);
+    }
+    ui_lock().lock().unwrap().hwnd_keymap = hwnd;
+}
+
+unsafe fn refresh_keymap_list(hwnd: HWND) {
+    let lb = unsafe { GetDlgItem_shim(hwnd, IDC_KM_LIST) };
+    unsafe { SendMessageW(lb, LB_RESETCONTENT, 0, 0) };
+    let ui = ui_lock().lock().unwrap();
+    for e in &ui.keymap_edit {
+        let name = KEY_COMMANDS
+            .iter()
+            .find(|c| c.code == e.action)
+            .map(|c| c.name)
+            .unwrap_or("?");
+        unsafe { lb_add(lb, &format!("  {}\t{name}", e.key as char)) };
+    }
+}
+
+unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp & 0xFFFF;
+            match id {
+                IDC_KM_LOAD_BUILTIN => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_BUILTIN), CB_GETCURSEL, 0, 0) } as usize;
+                    let builtins: Vec<InputMethodId> = INPUT_METHODS
+                        .iter()
+                        .map(|&(m, _)| m)
+                        .filter(|&m| m != InputMethodId::UserDefined)
+                        .collect();
+                    if let Some(&mid) = builtins.get(sel) {
+                        ui_lock().lock().unwrap().keymap_edit = builtin_keymap_entries(mid);
+                        unsafe { refresh_keymap_list(hwnd) };
+                    }
+                    return 0;
+                }
+                IDC_KM_ADD => {
+                    let k = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_KM_KEY)) };
+                    let act = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_ACTION), CB_GETCURSEL, 0, 0) } as usize;
+                    if let (Some(ch), Some(cmd)) = (k.bytes().next(), KEY_COMMANDS.get(act)) {
+                        let key = if cmd.code < 20 { (ch as char).to_ascii_uppercase() as u8 } else { ch };
+                        ui_lock().lock().unwrap().keymap_edit.push(KeyMapEntry { key, action: cmd.code });
+                        unsafe { refresh_keymap_list(hwnd) };
+                    }
+                    return 0;
+                }
+                IDC_KM_CHANGE => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_GETCURSEL, 0, 0) };
+                    let k = unsafe { get_window_text(GetDlgItem_shim(hwnd, IDC_KM_KEY)) };
+                    let act = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_ACTION), CB_GETCURSEL, 0, 0) } as usize;
+                    if sel >= 0 {
+                        if let (Some(ch), Some(cmd)) = (k.bytes().next(), KEY_COMMANDS.get(act)) {
+                            let key = if cmd.code < 20 { (ch as char).to_ascii_uppercase() as u8 } else { ch };
+                            if let Some(e) = ui_lock().lock().unwrap().keymap_edit.get_mut(sel as usize) {
+                                e.key = key;
+                                e.action = cmd.code;
+                            }
+                            unsafe { refresh_keymap_list(hwnd) };
+                        }
+                    }
+                    return 0;
+                }
+                IDC_KM_DEL => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        let mut ui = ui_lock().lock().unwrap();
+                        if (sel as usize) < ui.keymap_edit.len() {
+                            ui.keymap_edit.remove(sel as usize);
+                        }
+                        drop(ui);
+                        unsafe { refresh_keymap_list(hwnd) };
+                    }
+                    return 0;
+                }
+                IDC_KM_DEL_ALL => {
+                    ui_lock().lock().unwrap().keymap_edit.clear();
+                    unsafe { refresh_keymap_list(hwnd) };
+                    return 0;
+                }
+                IDC_KM_UP => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel > 0 {
+                        let i = sel as usize;
+                        ui_lock().lock().unwrap().keymap_edit.swap(i, i - 1);
+                        unsafe {
+                            refresh_keymap_list(hwnd);
+                            SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_SETCURSEL, i - 1, 0);
+                        }
+                    }
+                    return 0;
+                }
+                IDC_KM_DOWN => {
+                    let sel = unsafe { SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        let i = sel as usize;
+                        let moved = {
+                            let mut ui = ui_lock().lock().unwrap();
+                            if i + 1 < ui.keymap_edit.len() {
+                                ui.keymap_edit.swap(i, i + 1);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if moved {
+                            unsafe {
+                                refresh_keymap_list(hwnd);
+                                SendMessageW(GetDlgItem_shim(hwnd, IDC_KM_LIST), LB_SETCURSEL, i + 1, 0);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+                IDC_KM_LOAD_FILE => {
+                    if let Some(p) = open_file_dialog(hwnd, "Load user-defined key mapping file", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                        match load_keymap_file(Path::new(&p)) {
+                            Ok(entries) => {
+                                ui_lock().lock().unwrap().keymap_edit = entries;
+                                unsafe { refresh_keymap_list(hwnd) };
+                            }
+                            Err(e) => {
+                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+                IDC_KM_SAVE_FILE => {
+                    if let Some(p) = save_file_dialog(hwnd, "Save user-defined key mapping", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                        let entries = ui_lock().lock().unwrap().keymap_edit.clone();
+                        match save_keymap_file(Path::new(&p), &entries) {
+                            Ok(()) => msg_box(hwnd, &format!("Successfully saved to file {p}"), "Information", MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
+                        };
+                    }
+                    return 0;
+                }
+                IDC_CLOSE => {
+                    let entries = ui_lock().lock().unwrap().keymap_edit.clone();
+                    let p = default_keymap_path();
+                    if let Err(e) = save_keymap_file(&p, &entries) {
+                        msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                        return 0;
+                    }
+                    hooks::reload_user_keymap(&p);
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                IDC_KM_CANCEL => {
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            ui_lock().lock().unwrap().hwnd_keymap = ptr::null_mut();
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+// ============================================================================
+// About Dialog
+// ============================================================================
+
+pub fn show_about_dialog() {
+    let (existing, font) = {
+        let ui = ui_lock().lock().unwrap();
+        (ui.hwnd_about, ui.font)
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+        }
+        return;
+    }
+    let w = 420;
+    let h = 290;
+    let (x, y) = center_window(w, h);
+    let cls = to_wide("NeoUnikeyAboutDlg");
+    let title = to_wide("About NeoUnikey (UniKey 4.6 RC2 rewrite)");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            instance(),
+            ptr::null_mut(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        mk_ctrl(hwnd, font, "STATIC", "NeoUnikey - Vietnamese Input Method (Rust)", SS_LEFT, 0, 18, 16, 370, 20, 0);
+        mk_ctrl(hwnd, font, "STATIC", "Original Author: Pham Kim Long, CTU Prague (UniKey 4.6 RC2 Build 230919)", SS_LEFT, 0, 18, 38, 380, 18, 0);
+        mk_ctrl(hwnd, font, "STATIC", "Website: https://www.unikey.org", SS_LEFT, 0, 18, 58, 320, 18, 0);
+        mk_ctrl(
+            hwnd,
+            font,
+            "EDIT",
+            "NeoUnikey is a clean-room Rust rewrite of UniKeyNT 4.6 RC2 (Build 230919).\r\n\r\nSupports:\r\n- Telex, Simple Telex, VNI, VIQR, Microsoft VI, User-defined\r\n- 17 output character sets & Toolkit text/RTF/clipboard converter\r\n- Spell checking, auto-restore, modern/classic tone placement\r\n- Macro expansion with auto-upcase\r\n- Per-application On/Off mode",
+            ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP,
+            WS_EX_CLIENTEDGE,
+            18,
+            88,
+            370,
+            120,
+            0,
+        );
+        mk_ctrl(hwnd, font, "BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 162, 218, 86, 26, IDC_CLOSE);
+    }
+    ui_lock().lock().unwrap().hwnd_about = hwnd;
+}
+
+unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND if (wp & 0xFFFF) == IDC_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            ui_lock().lock().unwrap().hwnd_about = ptr::null_mut();
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
