@@ -22,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, SetWindowTextW, WM_USER,
 };
 
+pub mod admin;
 pub mod clipboard;
 pub mod dialogs;
 pub mod hooks;

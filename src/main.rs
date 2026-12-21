@@ -23,6 +23,7 @@ mod app {
     use neounikey::charsets::{CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS};
     use neounikey::config::{load_from_registry, save_to_registry};
     use neounikey::input_method::InputMethodId;
+    use neounikey::win32::admin;
     use neounikey::win32::clipboard::convert_clipboard;
     use neounikey::win32::dialogs;
     use neounikey::win32::hooks;
@@ -272,6 +273,10 @@ mod app {
     }
 
     pub fn run() {
+        if let Some(code) = admin::handle_cli_command() {
+            std::process::exit(code);
+        }
+
         let icc = INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: 0x0000_FFFF,
@@ -292,6 +297,11 @@ mod app {
                 SetForegroundWindow(existing);
                 PostMessageW(existing, WM_COMMAND, tray::IDM_CONFIG, 0);
             }
+            return;
+        }
+
+        let pref = load_from_registry();
+        if pref.run_as_admin && admin::try_launch_task_for_current_exe() {
             return;
         }
 
@@ -333,7 +343,6 @@ mod app {
         }
         unsafe { ShowWindow(hwnd, SW_HIDE) };
 
-        let pref = load_from_registry();
         {
             let mut ms = main_state().lock().unwrap();
             ms.hwnd = hwnd;
@@ -372,6 +381,18 @@ mod app {
             }
             if !ms.icon_eng.is_null() {
                 DestroyIcon(ms.icon_eng);
+            }
+        }
+        drop(ms);
+
+        if admin::take_relaunch_via_task() {
+            if let Err(e) = admin::run_task() {
+                msg_box(
+                    ptr::null_mut(),
+                    &format!("Failed to start NeoUnikey as admin via Task Scheduler:\n{e}"),
+                    "NeoUnikey",
+                    MB_ICONWARNING,
+                );
             }
         }
     }

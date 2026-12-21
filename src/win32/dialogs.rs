@@ -35,8 +35,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL, ES_CENTER, ES_MULTILINE, ES_READONLY,
     GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HMENU, IDC_ARROW,
     IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONWARNING, MSG, PostMessageW, RegisterClassExW, SM_CXSCREEN,
+    LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG, PostMessageW,
+    RegisterClassExW, SM_CXSCREEN,
     SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED,
@@ -57,6 +58,7 @@ use crate::input_method::{
 use crate::macro_table::MacroTable;
 use crate::rtf::convert_rtf_file;
 use crate::tables::KEY_COMMANDS;
+use crate::win32::admin::{self, AdminOpResult};
 use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
 use crate::win32::{
@@ -88,6 +90,7 @@ const IDC_ALWAYS_MACRO: usize = 1113;
 const IDC_MACRO_BTN: usize = 1055;
 const IDC_SHOW_DLG: usize = 1001;
 const IDC_AUTO_START: usize = 1040;
+const IDC_RUN_AS_ADMIN: usize = 1120;
 const IDC_PER_APP: usize = 1041;
 const IDC_VIET_GUI: usize = 1026;
 const IDC_HELP: usize = 1013;
@@ -141,7 +144,7 @@ const UI_FONT_HEIGHT_96: i32 = 12;
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
-const CONFIG_H_EXPANDED: i32 = 400;
+const CONFIG_H_EXPANDED: i32 = 419;
 const CONFIG_H_CONTRACTED: i32 = 130;
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
@@ -928,23 +931,24 @@ pub fn show_config_dialog() {
         cb.add("BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
 
         // Macro group
-        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 98, 0);
+        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 117, 0);
         cb.add("BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
         cb.add("BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
         cb.add_with_icon("BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
 
         // System group
-        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 98, 0);
+        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 117, 0);
         cb.add("BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 270, 216, 18, IDC_SHOW_DLG);
         cb.add("BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 289, 216, 18, IDC_AUTO_START);
-        cb.add("BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 308, 216, 18, IDC_PER_APP);
-        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 327, 216, 18, IDC_VIET_GUI);
+        cb.add("BUTTON", if vi { "Chạy với quyền admin" } else { "Run as admin" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 308, 216, 18, IDC_RUN_AS_ADMIN);
+        cb.add("BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 327, 216, 18, IDC_PER_APP);
+        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 346, 216, 18, IDC_VIET_GUI);
 
         // Bottom row
-        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 360, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 360, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 360, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 366, 134, 20, 0);
+        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 379, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 379, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 379, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 385, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -957,6 +961,7 @@ pub fn show_config_dialog() {
         set_chk(hwnd, IDC_ALWAYS_MACRO, pref.always_macro);
         set_chk(hwnd, IDC_SHOW_DLG, pref.show_dlg);
         set_chk(hwnd, IDC_AUTO_START, pref.auto_start);
+        set_chk(hwnd, IDC_RUN_AS_ADMIN, pref.run_as_admin);
         set_chk(hwnd, IDC_PER_APP, pref.per_app_mode);
         set_chk(hwnd, IDC_VIET_GUI, pref.viet_gui);
         EnableWindow(get_dlg_item(hwnd, IDC_AUTO_RESTORE), i32::from(pref.spell_check_enabled));
@@ -1047,6 +1052,7 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     pref.always_macro = unsafe { get_chk(hwnd, IDC_ALWAYS_MACRO) };
     pref.show_dlg = unsafe { get_chk(hwnd, IDC_SHOW_DLG) };
     pref.auto_start = unsafe { get_chk(hwnd, IDC_AUTO_START) };
+    pref.run_as_admin = unsafe { get_chk(hwnd, IDC_RUN_AS_ADMIN) };
     pref.per_app_mode = unsafe { get_chk(hwnd, IDC_PER_APP) };
     pref.viet_gui = unsafe { get_chk(hwnd, IDC_VIET_GUI) };
 
@@ -1148,12 +1154,103 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     return 0;
                 }
                 IDC_DEFAULT => {
-                    let def = UserPref::default();
+                    let prev = hooks::get_pref_snapshot();
+                    let mut def = UserPref::default();
+                    if prev.run_as_admin {
+                        match admin::disable_admin_task(hwnd) {
+                            AdminOpResult::Ok => {}
+                            AdminOpResult::Cancelled => {
+                                def.run_as_admin = true;
+                                def.auto_start = prev.auto_start;
+                            }
+                            AdminOpResult::Failed(e) => {
+                                def.run_as_admin = true;
+                                def.auto_start = prev.auto_start;
+                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                            }
+                        }
+                    }
                     hooks::update_pref(&def);
                     save_to_registry(&def);
                     ui_lock().lock().unwrap().pref = def;
                     unsafe { DestroyWindow(hwnd) };
                     show_config_dialog();
+                    return 0;
+                }
+                IDC_RUN_AS_ADMIN => {
+                    let want = unsafe { get_chk(hwnd, IDC_RUN_AS_ADMIN) };
+                    let prev = hooks::get_pref_snapshot();
+                    if want == prev.run_as_admin {
+                        return 0;
+                    }
+                    let auto_start = unsafe { get_chk(hwnd, IDC_AUTO_START) };
+                    let vi = prev.viet_gui;
+                    let res = if want {
+                        admin::enable_admin_task(hwnd, auto_start)
+                    } else {
+                        admin::disable_admin_task(hwnd)
+                    };
+                    match res {
+                        AdminOpResult::Ok => {
+                            unsafe { apply_config_from_hwnd(hwnd) };
+                            if want && !admin::is_elevated() {
+                                let prompt = if vi {
+                                    "NeoUnikey cần khởi động lại để chạy với quyền admin. Khởi động lại ngay?"
+                                } else {
+                                    "NeoUnikey needs to restart to run as admin. Restart now?"
+                                };
+                                if msg_box(hwnd, prompt, "NeoUnikey", MB_YESNO | MB_ICONQUESTION) == IDYES {
+                                    let parent = ui_lock().lock().unwrap().hwnd_main_parent;
+                                    admin::request_relaunch_via_task();
+                                    unsafe { DestroyWindow(hwnd) };
+                                    if !parent.is_null() {
+                                        unsafe { PostMessageW(parent, WM_CLOSE, 0, 0) };
+                                    }
+                                }
+                            }
+                        }
+                        AdminOpResult::Cancelled => {
+                            unsafe { set_chk(hwnd, IDC_RUN_AS_ADMIN, !want) };
+                        }
+                        AdminOpResult::Failed(e) => {
+                            unsafe { set_chk(hwnd, IDC_RUN_AS_ADMIN, !want) };
+                            let prefix = if vi {
+                                "Không thể cấu hình tác vụ admin trong Task Scheduler:"
+                            } else {
+                                "Failed to configure admin task in Task Scheduler:"
+                            };
+                            msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
+                        }
+                    }
+                    return 0;
+                }
+                IDC_AUTO_START => {
+                    let want_auto = unsafe { get_chk(hwnd, IDC_AUTO_START) };
+                    let prev = hooks::get_pref_snapshot();
+                    if want_auto == prev.auto_start {
+                        return 0;
+                    }
+                    if prev.run_as_admin {
+                        match admin::enable_admin_task(hwnd, want_auto) {
+                            AdminOpResult::Ok => {
+                                unsafe { apply_config_from_hwnd(hwnd) };
+                            }
+                            AdminOpResult::Cancelled => {
+                                unsafe { set_chk(hwnd, IDC_AUTO_START, !want_auto) };
+                            }
+                            AdminOpResult::Failed(e) => {
+                                unsafe { set_chk(hwnd, IDC_AUTO_START, !want_auto) };
+                                let prefix = if prev.viet_gui {
+                                    "Không thể cập nhật tác vụ admin trong Task Scheduler:"
+                                } else {
+                                    "Failed to update admin task in Task Scheduler:"
+                                };
+                                msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
+                            }
+                        }
+                    } else {
+                        unsafe { apply_config_from_hwnd(hwnd) };
+                    }
                     return 0;
                 }
                 IDC_VIET_GUI => {
@@ -1165,7 +1262,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 IDC_SW_CTRL | IDC_SW_SHIFT | IDC_SW_ALT | IDC_SW_WIN
                 | IDC_FREE_MARKING | IDC_MODERN_STYLE
                 | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_SOUND_SWITCH
-                | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_AUTO_START | IDC_PER_APP => {
+                | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_PER_APP => {
                     unsafe { apply_config_from_hwnd(hwnd) };
                     return 0;
                 }

@@ -287,6 +287,7 @@ pub struct UserPref {
     pub sound_on_switch: bool,
     pub per_app_mode: bool,
     pub auto_start: bool,
+    pub run_as_admin: bool,
     // Toolkit transient flags
     pub conv_to_upper: bool,
     pub conv_to_lower: bool,
@@ -321,6 +322,7 @@ impl Default for UserPref {
             sound_on_switch: true,
             per_app_mode: false,
             auto_start: false,
+            run_as_admin: false,
             conv_to_upper: false,
             conv_to_lower: false,
             conv_remove_tone: false,
@@ -393,8 +395,14 @@ pub fn load_from_registry() -> UserPref {
     pref.auto_upcase_macro = reg::read_dword(hkey, "AutoUpcaseMacro").map(|v| v != 0).unwrap_or(pref.auto_upcase_macro);
     pref.sound_on_switch = reg::read_dword(hkey, "SoundOnSwitch").map(|v| v != 0).unwrap_or(pref.sound_on_switch);
     pref.per_app_mode = reg::read_dword(hkey, "PerAppMode").map(|v| v != 0).unwrap_or(pref.per_app_mode);
+    pref.run_as_admin = reg::read_dword(hkey, "RunAsAdmin").map(|v| v != 0).unwrap_or(pref.run_as_admin);
+    let saved_auto_start = reg::read_dword(hkey, "AutoStart").map(|v| v != 0);
     reg::close_key(hkey);
-    pref.auto_start = is_autostart_enabled();
+    pref.auto_start = if pref.run_as_admin {
+        saved_auto_start.unwrap_or(false)
+    } else {
+        is_autostart_enabled()
+    };
     pref.validate();
     pref
 }
@@ -427,8 +435,10 @@ pub fn save_to_registry(pref: &UserPref) -> bool {
     reg::write_dword(hkey, "AutoUpcaseMacro", u32::from(pref.auto_upcase_macro));
     reg::write_dword(hkey, "SoundOnSwitch", u32::from(pref.sound_on_switch));
     reg::write_dword(hkey, "PerAppMode", u32::from(pref.per_app_mode));
+    reg::write_dword(hkey, "RunAsAdmin", u32::from(pref.run_as_admin));
+    reg::write_dword(hkey, "AutoStart", u32::from(pref.auto_start));
     reg::close_key(hkey);
-    set_autostart(pref.auto_start);
+    set_autostart(pref.auto_start && !pref.run_as_admin);
     true
 }
 

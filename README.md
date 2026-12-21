@@ -18,7 +18,7 @@ NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-
 | `src/rtf.rs` | RTF converter preserving metadata groups while rewriting `\fonttbl`, `\fcharset`, `\ansicpg`, `\'hh`, and `\uN`. |
 | `src/config.rs` | Preferences mapped to `HKCU\Software\PkLong\UniKey` and autostart (`Run\UniKey`). |
 | `src/process_state.rs` | Per-application mode persistence (`uk_process_state.txt`). |
-| `src/win32/` | `windows-sys` helpers, clipboard conversion, GDI-rendered V/E tray icon & menu, `WH_KEYBOARD_LL` / `WH_MOUSE_LL` / `SetWinEventHook` engine, and programmatic Win32 dialogs (Config, Toolkit, Macro Editor, KeyMap Editor, About). |
+| `src/win32/` | `windows-sys` helpers, Task Scheduler "Run as admin" integration (`admin.rs`), clipboard conversion, GDI-rendered V/E tray icon & menu, `WH_KEYBOARD_LL` / `WH_MOUSE_LL` / `SetWinEventHook` engine, and programmatic Win32 dialogs (Config, Toolkit, Macro Editor, KeyMap Editor, About). |
 
 ### Omitted Feature
 
