@@ -21,7 +21,7 @@ mod app {
     };
 
     use neounikey::charsets::{CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS};
-    use neounikey::config::{load_from_registry, save_to_registry};
+    use neounikey::config::{load_config, save_config};
     use neounikey::input_method::InputMethodId;
     use neounikey::win32::admin;
     use neounikey::win32::clipboard::convert_clipboard;
@@ -112,7 +112,7 @@ mod app {
         pref.code_table = cs_id;
         hooks::update_pref(&pref);
         dialogs::sync_pref(&pref);
-        save_to_registry(&pref);
+        save_config(&pref);
         let hwnd = main_state().lock().unwrap().hwnd;
         if pref.notification {
             let label = match CharsetId::from_i32(cs_id) {
@@ -134,7 +134,7 @@ mod app {
         pref.input_method = im as i32;
         hooks::update_pref(&pref);
         dialogs::sync_pref(&pref);
-        save_to_registry(&pref);
+        save_config(&pref);
     }
 
     unsafe extern "system" fn main_wnd_proc(
@@ -217,14 +217,14 @@ mod app {
                         pref.macro_enabled = !pref.macro_enabled;
                         hooks::update_pref(&pref);
                         dialogs::sync_pref(&pref);
-                        save_to_registry(&pref);
+                        save_config(&pref);
                     }
                     tray::IDM_TOGGLE_SPELL => {
                         let mut pref = hooks::get_pref_snapshot();
                         pref.spell_check_enabled = !pref.spell_check_enabled;
                         hooks::update_pref(&pref);
                         dialogs::sync_pref(&pref);
-                        save_to_registry(&pref);
+                        save_config(&pref);
                     }
                     tray::IDM_IM_TELEX => set_input_method_quick(InputMethodId::Telex),
                     tray::IDM_IM_SIMPLE_TELEX => set_input_method_quick(InputMethodId::SimpleTelex),
@@ -263,7 +263,7 @@ mod app {
             }
             WM_DESTROY => {
                 let pref = hooks::get_pref_snapshot();
-                save_to_registry(&pref);
+                save_config(&pref);
                 unsafe { PostQuitMessage(0) };
                 return 0;
             }
@@ -300,7 +300,7 @@ mod app {
             return;
         }
 
-        let pref = load_from_registry();
+        let pref = load_config();
         if pref.run_as_admin && admin::try_launch_task_for_current_exe() {
             return;
         }

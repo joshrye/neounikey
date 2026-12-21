@@ -50,7 +50,7 @@ use crate::charsets::{
     ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
     swap_charset_indices,
 };
-use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_to_registry};
+use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_config};
 use crate::input_method::{
     INPUT_METHODS, InputMethodId, KeyMapEntry, builtin_keymap_entries, load_keymap_file,
     save_keymap_file,
@@ -1057,7 +1057,7 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     pref.viet_gui = unsafe { get_chk(hwnd, IDC_VIET_GUI) };
 
     hooks::update_pref(&pref);
-    save_to_registry(&pref);
+    save_config(&pref);
     let mut ui = ui_lock().lock().unwrap();
     ui.pref = pref;
 }
@@ -1171,7 +1171,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         }
                     }
                     hooks::update_pref(&def);
-                    save_to_registry(&def);
+                    save_config(&def);
                     ui_lock().lock().unwrap().pref = def;
                     unsafe { DestroyWindow(hwnd) };
                     show_config_dialog();
@@ -1449,7 +1449,7 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     pref.out_conv_charset = d as i32;
                     pref.clipboard_convert = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
                     hooks::update_pref(&pref);
-                    save_to_registry(&pref);
+                    save_config(&pref);
 
                     if pref.clipboard_convert {
                         match convert_clipboard(hwnd, in_cs, out_cs, opts) {
@@ -1647,7 +1647,7 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     hooks::update_pref(&pref);
                     hooks::reload_macros(&p);
                     sync_pref(&pref);
-                    save_to_registry(&pref);
+                    save_config(&pref);
                     unsafe { DestroyWindow(hwnd) };
                     return 0;
                 }

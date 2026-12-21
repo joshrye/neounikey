@@ -4,7 +4,10 @@ use neounikey::charsets::{
     CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, convert_bytes, convert_file,
     decode_to_internal, encode_internal_slice, swap_charset_indices,
 };
-use neounikey::config::{HotkeyTracker, Modifiers, SwitchHotkey, UserPref};
+use neounikey::config::{
+    HotkeyTracker, Modifiers, SwitchHotkey, UserPref, default_config_path, load_config_from_file,
+    save_config_to_file,
+};
 use neounikey::engine::UkEngine;
 use neounikey::input_method::{InputMethodId, load_keymap_file, parse_keymap_str, save_keymap_file};
 use neounikey::macro_table::MacroTable;
@@ -573,6 +576,112 @@ fn process_state_and_user_pref_validation() {
     assert_eq!(pref.switch_hotkey.key_vk, 0);
     assert!(pref.switch_hotkey.ctrl && pref.switch_hotkey.alt);
     assert_eq!(pref.input_method, InputMethodId::Telex as i32);
+}
+
+#[test]
+fn config_ini_roundtrip_and_parsing() {
+    let pref = UserPref {
+        show_dlg: false,
+        vietnamese: false,
+        code_table: CharsetId::VniWin as i32,
+        switch_hotkey: SwitchHotkey {
+            ctrl: false,
+            shift: false,
+            alt: true,
+            win: true,
+            key_vk: 0x20, // Alt+Win+Space
+        },
+        input_method: InputMethodId::Vni as i32,
+        free_marking: false,
+        modern_style: true,
+        viet_gui: false,
+        in_conv_charset: 3,
+        out_conv_charset: 7,
+        clipboard_convert: false,
+        macro_enabled: true,
+        use_unicode_clipboard: true,
+        always_macro: true,
+        use_ime: true,
+        spell_check_enabled: false,
+        auto_non_vn_restore: false,
+        auto_update: false,
+        notification: true,
+        auto_upcase_macro: false,
+        sound_on_switch: false,
+        per_app_mode: true,
+        auto_start: true,
+        run_as_admin: true,
+        // Toolkit transient flags must not be persisted
+        conv_to_upper: true,
+        conv_to_lower: true,
+        conv_remove_tone: true,
+        conv_no_rich_text: true,
+        conv_min_font_set: true,
+    };
+
+    assert_eq!(
+        default_config_path().file_name().and_then(|n| n.to_str()),
+        Some("config.ini")
+    );
+
+    let tmp = std::env::temp_dir().join(format!("neounikey_config_{}.ini", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    assert!(load_config_from_file(&tmp).is_err());
+
+    save_config_to_file(&tmp, &pref).expect("save config.ini");
+    let reloaded = load_config_from_file(&tmp).expect("load config.ini");
+    let expected = UserPref {
+        conv_to_upper: false,
+        conv_to_lower: false,
+        conv_remove_tone: false,
+        conv_no_rich_text: false,
+        conv_min_font_set: false,
+        ..pref.clone()
+    };
+    assert_eq!(reloaded, expected);
+
+    // Overwriting existing file replaces cleanly via atomic rename
+    let def = UserPref::default();
+    save_config_to_file(&tmp, &def).expect("overwrite config.ini");
+    assert_eq!(load_config_from_file(&tmp).expect("reload default"), def);
+    let _ = std::fs::remove_file(&tmp);
+
+    // Tolerates BOM, comments, case differences, boolean aliases, hex hotkey, unknown keys/sections
+    let raw = "\u{FEFF}; header comment\n\
+               # hash comment\n\
+               [Other]\n\
+               ShowDlg = 0\n\
+               CodeTable = 99\n\
+               [neounikey]\n\
+               vietnamese = false\n\
+               modernstyle = yes\n\
+               perappmode = ON\n\
+               notification = true\n\
+               soundonswitch = off\n\
+               switchhotkey = 0x2008\n\
+               codetable = 9999\n\
+               inputmethod = -1\n\
+               unknownkey = 123\n\
+               malformed line without equals\n";
+    let parsed = UserPref::from_ini(raw);
+    assert!(parsed.show_dlg); // [Other] ignored, keeps default
+    assert!(!parsed.vietnamese);
+    assert!(parsed.modern_style);
+    assert!(parsed.per_app_mode);
+    assert!(parsed.notification);
+    assert!(!parsed.sound_on_switch);
+    assert_eq!(
+        parsed.switch_hotkey,
+        SwitchHotkey {
+            ctrl: false,
+            shift: false,
+            alt: false,
+            win: true,
+            key_vk: 0x20,
+        }
+    );
+    assert_eq!(parsed.code_table, CharsetId::Unicode as i32); // validated
+    assert_eq!(parsed.input_method, InputMethodId::Telex as i32); // validated
 }
 
 #[test]

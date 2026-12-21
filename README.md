@@ -4,7 +4,7 @@ A clean Rust rewrite of **UniKeyNT 4.6 RC2** (Vietnamese Input Method Editor for
 
 ## Overview
 
-NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-set tables, macro system, RTF converter, registry configuration, low-level Windows hooks, system tray integration, and Win32 dialogs using Rust (`edition = 2024`) and [`windows-sys`](https://crates.io/crates/windows-sys) bindings on Windows.
+NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-set tables, macro system, RTF converter, INI configuration, low-level Windows hooks, system tray integration, and Win32 dialogs using Rust (`edition = 2024`) and [`windows-sys`](https://crates.io/crates/windows-sys) bindings on Windows.
 
 ### Modules
 
@@ -16,7 +16,7 @@ NeoUnikey faithfully reproduces UniKeyNT's core typing state machine, character-
 | `src/macro_table.rs` | Unicode (UTF-8, optional BOM) `ukmacro.txt` loader/saver with case-insensitive lookup and auto-upcase matching. |
 | `src/engine.rs` | `UkEngine` syllable state machine: tone placement (classic and modern `oà/uý`), free marking, `gi`/`qu` handling, double-tap undo, backspace tone shifting, spell checking, auto/manual non-Vietnamese restore, and macro expansion. |
 | `src/rtf.rs` | RTF converter preserving metadata groups while rewriting `\fonttbl`, `\fcharset`, `\ansicpg`, `\'hh`, and `\uN`. |
-| `src/config.rs` | Preferences mapped to `HKCU\Software\PkLong\UniKey` and autostart (`Run\UniKey`). |
+| `src/config.rs` | Preferences persisted to `config.ini` (next to the executable) and autostart (`Run\UniKey`). |
 | `src/process_state.rs` | Per-application mode persistence (`uk_process_state.txt`). |
 | `src/win32/` | `windows-sys` helpers, Task Scheduler "Run as admin" integration (`admin.rs`), clipboard conversion, GDI-rendered V/E tray icon & menu, `WH_KEYBOARD_LL` / `WH_MOUSE_LL` / `SetWinEventHook` engine, and programmatic Win32 dialogs (Config, Toolkit, Macro Editor, KeyMap Editor, About). |
 

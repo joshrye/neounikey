@@ -1,14 +1,15 @@
-//! User preferences persisted to `HKCU\Software\PkLong\UniKey` and Run autostart.
+//! User preferences persisted to `config.ini` next to the executable, plus Windows Run autostart.
 //!
-//! Field defaults and registry value names match UniKeyNT 4.6 RC2 (`0x140011A70`,
+//! Field defaults and key names match UniKeyNT 4.6 RC2 (`0x140011A70`,
 //! `0x140012140`, `0x140012220`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::charsets::CharsetId;
 use crate::input_method::InputMethodId;
 
-pub const REG_SUBKEY: &str = r"Software\PkLong\UniKey";
+pub const CONFIG_FILE_NAME: &str = "config.ini";
+const CONFIG_SECTION: &str = "NeoUnikey";
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE_NAME: &str = "UniKey";
 
@@ -342,6 +343,231 @@ impl UserPref {
             self.input_method = InputMethodId::Telex as i32;
         }
     }
+
+    pub fn to_ini(&self) -> String {
+        let b = |v: bool| u8::from(v);
+        format!(
+            "[{CONFIG_SECTION}]\r\n\
+             ShowDlg={}\r\n\
+             Vietnamese={}\r\n\
+             CodeTable={}\r\n\
+             SwitchHotkey={}\r\n\
+             InputMethod={}\r\n\
+             FreeMarking={}\r\n\
+             ModernStyle={}\r\n\
+             VietGUI={}\r\n\
+             InConvCharset={}\r\n\
+             OutConvCharset={}\r\n\
+             ClipboardConvert={}\r\n\
+             MacroEnabled={}\r\n\
+             UseUnicodeClipboard={}\r\n\
+             AlwaysMacro={}\r\n\
+             UseIME={}\r\n\
+             SpellCheckEnabled={}\r\n\
+             AutoNonVnRestore={}\r\n\
+             AutoUpdate={}\r\n\
+             Notification={}\r\n\
+             AutoUpcaseMacro={}\r\n\
+             SoundOnSwitch={}\r\n\
+             PerAppMode={}\r\n\
+             RunAsAdmin={}\r\n\
+             AutoStart={}\r\n",
+            b(self.show_dlg),
+            b(self.vietnamese),
+            self.code_table,
+            self.switch_hotkey.to_dword(),
+            self.input_method,
+            b(self.free_marking),
+            b(self.modern_style),
+            b(self.viet_gui),
+            self.in_conv_charset,
+            self.out_conv_charset,
+            b(self.clipboard_convert),
+            b(self.macro_enabled),
+            b(self.use_unicode_clipboard),
+            b(self.always_macro),
+            b(self.use_ime),
+            b(self.spell_check_enabled),
+            b(self.auto_non_vn_restore),
+            b(self.auto_update),
+            b(self.notification),
+            b(self.auto_upcase_macro),
+            b(self.sound_on_switch),
+            b(self.per_app_mode),
+            b(self.run_as_admin),
+            b(self.auto_start),
+        )
+    }
+
+    pub fn from_ini(text: &str) -> Self {
+        let mut pref = Self::default();
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+        let mut in_section = true;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                let sec = line[1..line.len() - 1].trim();
+                in_section = sec.eq_ignore_ascii_case(CONFIG_SECTION);
+                continue;
+            }
+            if !in_section {
+                continue;
+            }
+            let Some((key, val)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            let val = val.trim();
+            match key.as_str() {
+                "showdlg" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.show_dlg = v;
+                    }
+                }
+                "vietnamese" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.vietnamese = v;
+                    }
+                }
+                "codetable" => {
+                    if let Some(v) = parse_ini_i32(val) {
+                        pref.code_table = v;
+                    }
+                }
+                "switchhotkey" => {
+                    if let Some(v) = parse_ini_u32(val) {
+                        pref.switch_hotkey = SwitchHotkey::from_dword(v);
+                    }
+                }
+                "inputmethod" => {
+                    if let Some(v) = parse_ini_i32(val) {
+                        pref.input_method = v;
+                    }
+                }
+                "freemarking" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.free_marking = v;
+                    }
+                }
+                "modernstyle" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.modern_style = v;
+                    }
+                }
+                "vietgui" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.viet_gui = v;
+                    }
+                }
+                "inconvcharset" => {
+                    if let Some(v) = parse_ini_i32(val) {
+                        pref.in_conv_charset = v;
+                    }
+                }
+                "outconvcharset" => {
+                    if let Some(v) = parse_ini_i32(val) {
+                        pref.out_conv_charset = v;
+                    }
+                }
+                "clipboardconvert" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.clipboard_convert = v;
+                    }
+                }
+                "macroenabled" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.macro_enabled = v;
+                    }
+                }
+                "useunicodeclipboard" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.use_unicode_clipboard = v;
+                    }
+                }
+                "alwaysmacro" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.always_macro = v;
+                    }
+                }
+                "useime" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.use_ime = v;
+                    }
+                }
+                "spellcheckenabled" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.spell_check_enabled = v;
+                    }
+                }
+                "autononvnrestore" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.auto_non_vn_restore = v;
+                    }
+                }
+                "autoupdate" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.auto_update = v;
+                    }
+                }
+                "notification" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.notification = v;
+                    }
+                }
+                "autoupcasemacro" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.auto_upcase_macro = v;
+                    }
+                }
+                "soundonswitch" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.sound_on_switch = v;
+                    }
+                }
+                "perappmode" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.per_app_mode = v;
+                    }
+                }
+                "runasadmin" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.run_as_admin = v;
+                    }
+                }
+                "autostart" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.auto_start = v;
+                    }
+                }
+                _ => {}
+            }
+        }
+        pref.validate();
+        pref
+    }
+}
+
+fn parse_ini_bool(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_ini_i32(s: &str) -> Option<i32> {
+    s.parse::<i32>().ok()
+}
+
+fn parse_ini_u32(s: &str) -> Option<u32> {
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u32>().ok()
+    }
 }
 
 pub fn exe_dir() -> PathBuf {
@@ -349,6 +575,10 @@ pub fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn default_config_path() -> PathBuf {
+    exe_dir().join(CONFIG_FILE_NAME)
 }
 
 pub fn default_macro_path() -> PathBuf {
@@ -363,81 +593,42 @@ pub fn default_process_state_path() -> PathBuf {
     exe_dir().join("uk_process_state.txt")
 }
 
+pub fn load_config_from_file(path: &Path) -> Result<UserPref, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read config file {}: {e}", path.display()))?;
+    Ok(UserPref::from_ini(&text))
+}
+
+pub fn save_config_to_file(path: &Path, pref: &UserPref) -> Result<(), String> {
+    let content = pref.to_ini();
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let tmp_path = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp_path, content)
+        .map_err(|e| format!("Failed to write temp config file {}: {e}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed to save config file {}: {e}", path.display())
+    })
+}
+
 #[cfg(windows)]
-pub fn load_from_registry() -> UserPref {
-    use crate::win32::reg;
-    let mut pref = UserPref::default();
-    let Some(hkey) = reg::open_read(REG_SUBKEY) else {
+pub fn load_config() -> UserPref {
+    let mut pref = load_config_from_file(&default_config_path()).unwrap_or_default();
+    if !pref.run_as_admin {
         pref.auto_start = is_autostart_enabled();
-        return pref;
-    };
-    pref.show_dlg = reg::read_dword(hkey, "ShowDlg").map(|v| v != 0).unwrap_or(pref.show_dlg);
-    pref.vietnamese = reg::read_dword(hkey, "Vietnamese").map(|v| v != 0).unwrap_or(pref.vietnamese);
-    pref.code_table = reg::read_dword(hkey, "CodeTable").map(|v| v as i32).unwrap_or(pref.code_table);
-    pref.switch_hotkey = reg::read_dword(hkey, "SwitchHotkey")
-        .map(SwitchHotkey::from_dword)
-        .unwrap_or(pref.switch_hotkey);
-    pref.input_method = reg::read_dword(hkey, "InputMethod").map(|v| v as i32).unwrap_or(pref.input_method);
-    pref.free_marking = reg::read_dword(hkey, "FreeMarking").map(|v| v != 0).unwrap_or(pref.free_marking);
-    pref.modern_style = reg::read_dword(hkey, "ModernStyle").map(|v| v != 0).unwrap_or(pref.modern_style);
-    pref.viet_gui = reg::read_dword(hkey, "VietGUI").map(|v| v != 0).unwrap_or(pref.viet_gui);
-    pref.in_conv_charset = reg::read_dword(hkey, "InConvCharset").map(|v| v as i32).unwrap_or(pref.in_conv_charset);
-    pref.out_conv_charset = reg::read_dword(hkey, "OutConvCharset").map(|v| v as i32).unwrap_or(pref.out_conv_charset);
-    pref.clipboard_convert = reg::read_dword(hkey, "ClipboardConvert").map(|v| v != 0).unwrap_or(pref.clipboard_convert);
-    pref.macro_enabled = reg::read_dword(hkey, "MacroEnabled").map(|v| v != 0).unwrap_or(pref.macro_enabled);
-    pref.use_unicode_clipboard = reg::read_dword(hkey, "UseUnicodeClipboard").map(|v| v != 0).unwrap_or(pref.use_unicode_clipboard);
-    pref.always_macro = reg::read_dword(hkey, "AlwaysMacro").map(|v| v != 0).unwrap_or(pref.always_macro);
-    pref.use_ime = reg::read_dword(hkey, "UseIME").map(|v| v != 0).unwrap_or(pref.use_ime);
-    pref.spell_check_enabled = reg::read_dword(hkey, "SpellCheckEnabled").map(|v| v != 0).unwrap_or(pref.spell_check_enabled);
-    pref.auto_non_vn_restore = reg::read_dword(hkey, "AutoNonVnRestore").map(|v| v != 0).unwrap_or(pref.auto_non_vn_restore);
-    pref.auto_update = reg::read_dword(hkey, "AutoUpdate").map(|v| v != 0).unwrap_or(pref.auto_update);
-    pref.notification = reg::read_dword(hkey, "Notification").map(|v| v != 0).unwrap_or(pref.notification);
-    pref.auto_upcase_macro = reg::read_dword(hkey, "AutoUpcaseMacro").map(|v| v != 0).unwrap_or(pref.auto_upcase_macro);
-    pref.sound_on_switch = reg::read_dword(hkey, "SoundOnSwitch").map(|v| v != 0).unwrap_or(pref.sound_on_switch);
-    pref.per_app_mode = reg::read_dword(hkey, "PerAppMode").map(|v| v != 0).unwrap_or(pref.per_app_mode);
-    pref.run_as_admin = reg::read_dword(hkey, "RunAsAdmin").map(|v| v != 0).unwrap_or(pref.run_as_admin);
-    let saved_auto_start = reg::read_dword(hkey, "AutoStart").map(|v| v != 0);
-    reg::close_key(hkey);
-    pref.auto_start = if pref.run_as_admin {
-        saved_auto_start.unwrap_or(false)
-    } else {
-        is_autostart_enabled()
-    };
+    }
     pref.validate();
     pref
 }
 
 #[cfg(windows)]
-pub fn save_to_registry(pref: &UserPref) -> bool {
-    use crate::win32::reg;
-    let Some(hkey) = reg::create_write(REG_SUBKEY) else {
+pub fn save_config(pref: &UserPref) -> bool {
+    if save_config_to_file(&default_config_path(), pref).is_err() {
         return false;
-    };
-    reg::write_dword(hkey, "ShowDlg", u32::from(pref.show_dlg));
-    reg::write_dword(hkey, "Vietnamese", u32::from(pref.vietnamese));
-    reg::write_dword(hkey, "CodeTable", pref.code_table as u32);
-    reg::write_dword(hkey, "SwitchHotkey", pref.switch_hotkey.to_dword());
-    reg::write_dword(hkey, "InputMethod", pref.input_method as u32);
-    reg::write_dword(hkey, "FreeMarking", u32::from(pref.free_marking));
-    reg::write_dword(hkey, "ModernStyle", u32::from(pref.modern_style));
-    reg::write_dword(hkey, "VietGUI", u32::from(pref.viet_gui));
-    reg::write_dword(hkey, "InConvCharset", pref.in_conv_charset as u32);
-    reg::write_dword(hkey, "OutConvCharset", pref.out_conv_charset as u32);
-    reg::write_dword(hkey, "ClipboardConvert", u32::from(pref.clipboard_convert));
-    reg::write_dword(hkey, "MacroEnabled", u32::from(pref.macro_enabled));
-    reg::write_dword(hkey, "AutoNonVnRestore", u32::from(pref.auto_non_vn_restore));
-    reg::write_dword(hkey, "UseUnicodeClipboard", u32::from(pref.use_unicode_clipboard));
-    reg::write_dword(hkey, "AlwaysMacro", u32::from(pref.always_macro));
-    reg::write_dword(hkey, "UseIME", u32::from(pref.use_ime));
-    reg::write_dword(hkey, "SpellCheckEnabled", u32::from(pref.spell_check_enabled));
-    reg::write_dword(hkey, "AutoUpdate", u32::from(pref.auto_update));
-    reg::write_dword(hkey, "Notification", u32::from(pref.notification));
-    reg::write_dword(hkey, "AutoUpcaseMacro", u32::from(pref.auto_upcase_macro));
-    reg::write_dword(hkey, "SoundOnSwitch", u32::from(pref.sound_on_switch));
-    reg::write_dword(hkey, "PerAppMode", u32::from(pref.per_app_mode));
-    reg::write_dword(hkey, "RunAsAdmin", u32::from(pref.run_as_admin));
-    reg::write_dword(hkey, "AutoStart", u32::from(pref.auto_start));
-    reg::close_key(hkey);
+    }
     set_autostart(pref.auto_start && !pref.run_as_admin);
     true
 }
@@ -470,11 +661,11 @@ pub fn set_autostart(enabled: bool) {
 }
 
 #[cfg(not(windows))]
-pub fn load_from_registry() -> UserPref {
-    UserPref::default()
+pub fn load_config() -> UserPref {
+    load_config_from_file(&default_config_path()).unwrap_or_default()
 }
 
 #[cfg(not(windows))]
-pub fn save_to_registry(_pref: &UserPref) -> bool {
-    false
+pub fn save_config(pref: &UserPref) -> bool {
+    save_config_to_file(&default_config_path(), pref).is_ok()
 }

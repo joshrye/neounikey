@@ -465,7 +465,7 @@ pub mod reg {
     use std::ptr;
 
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW,
     };
@@ -497,38 +497,6 @@ pub mod reg {
             )
         };
         if st == 0 { Some(hkey) } else { None }
-    }
-
-    pub fn read_dword(hkey: HKEY, name: &str) -> Option<u32> {
-        let wn = to_wide(name);
-        let mut val = 0u32;
-        let mut ty: REG_VALUE_TYPE = 0;
-        let mut cb = 4u32;
-        let st = unsafe {
-            RegQueryValueExW(
-                hkey,
-                wn.as_ptr(),
-                ptr::null(),
-                &mut ty,
-                (&mut val as *mut u32).cast::<u8>(),
-                &mut cb,
-            )
-        };
-        if st == 0 { Some(val) } else { None }
-    }
-
-    pub fn write_dword(hkey: HKEY, name: &str, val: u32) {
-        let wn = to_wide(name);
-        unsafe {
-            RegSetValueExW(
-                hkey,
-                wn.as_ptr(),
-                0,
-                REG_DWORD,
-                (&val as *const u32).cast::<u8>(),
-                4,
-            );
-        }
     }
 
     pub fn read_string(hkey: HKEY, name: &str) -> Option<String> {
