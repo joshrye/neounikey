@@ -14,24 +14,25 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, COLOR_BTNTEXT, CreateCompatibleDC,
-    CreateDIBSection, CreatePen, CreateSolidBrush, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_HIDEPREFIX,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawFocusRect,
-    DrawTextW, EndPaint, ExcludeClipRect, FillRect, FrameRect, GetStockObject, GetSysColor,
-    GetTextExtentPoint32W, GetWindowDC, HBRUSH, HDC, HFONT, NULL_BRUSH, OPAQUE,
-    PAINTSTRUCT, PS_SOLID, PtInRect, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
-    RDW_UPDATENOW, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, COLOR_BTNTEXT, COLOR_GRAYTEXT,
+    COLOR_HIGHLIGHTTEXT, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
+    DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, ExcludeClipRect,
+    FillRect, FrameRect, GetStockObject, GetSysColor, GetTextExtentPoint32W, GetWindowDC, HBRUSH,
+    HDC, HFONT, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID, PtInRect, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::Controls::{
-    BP_CHECKBOX, BST_CHECKED, BST_HOT, CBS_CHECKEDDISABLED, CBS_CHECKEDHOT, CBS_CHECKEDNORMAL,
-    CBS_CHECKEDPRESSED, CBS_UNCHECKEDDISABLED, CBS_UNCHECKEDHOT, CBS_UNCHECKEDNORMAL,
-    CBS_UNCHECKEDPRESSED, COMBOBOXINFO, CloseThemeData, DrawThemeBackground, GetComboBoxInfo,
-    GetThemeColor, GetThemeTransitionDuration, OpenThemeData, SetWindowTheme, WM_MOUSELEAVE,
+    BP_CHECKBOX, BP_PUSHBUTTON, BST_CHECKED, BST_HOT, CBS_CHECKEDDISABLED, CBS_CHECKEDHOT,
+    CBS_CHECKEDNORMAL, CBS_CHECKEDPRESSED, CBS_UNCHECKEDDISABLED, CBS_UNCHECKEDHOT,
+    CBS_UNCHECKEDNORMAL, CBS_UNCHECKEDPRESSED, COMBOBOXINFO, CloseThemeData, DrawThemeBackground,
+    GetComboBoxInfo, GetThemeColor, GetThemeTransitionDuration, OpenThemeData, PBS_DEFAULTED,
+    PBS_DISABLED, PBS_HOT, PBS_NORMAL, PBS_PRESSED, SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -48,8 +49,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_CAPTURECHANGED, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCPAINT, WM_PAINT,
-    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER,
-    WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
+    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WM_THEMECHANGED, WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
 };
 
 use crate::win32::{from_wide, get_window_text, reg, to_wide, windows_build_number};
@@ -267,12 +268,104 @@ pub fn is_dark_mode() -> bool {
     current_mode().is_dark()
 }
 
+/// Icon colors for standard push buttons (`Single` for Light/Dark or unthemed classic;
+/// 6-element `States` matching `PBS_NORMAL`, `PBS_HOT`, `PBS_PRESSED`, `PBS_DISABLED`,
+/// `PBS_DEFAULTED`, `PBS_STYLUSHOT` for themed High Contrast).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonIconPalette {
+    Single(COLORREF),
+    States([COLORREF; 6]),
+}
+
+impl ButtonIconPalette {
+    pub fn as_slice(&self) -> &[COLORREF] {
+        match self {
+            Self::Single(c) => std::slice::from_ref(c),
+            Self::States(cs) => cs.as_slice(),
+        }
+    }
+}
+
 pub fn button_icon_color() -> COLORREF {
     if is_dark_mode() {
         DARK_TEXT
     } else {
         unsafe { GetSysColor(COLOR_BTNTEXT) }
     }
+}
+
+fn button_icon_palette_for_mode(
+    mode: ThemeMode,
+    sys_btn_text: COLORREF,
+    sys_highlight_text: COLORREF,
+    sys_gray_text: COLORREF,
+    themed_states: Option<[Option<COLORREF>; 5]>,
+) -> ButtonIconPalette {
+    match mode {
+        ThemeMode::Dark => ButtonIconPalette::Single(DARK_TEXT),
+        ThemeMode::Light => ButtonIconPalette::Single(sys_btn_text),
+        ThemeMode::HighContrast => match themed_states {
+            Some([normal, hot, pressed, disabled, defaulted]) => {
+                let normal_c = normal.unwrap_or(sys_btn_text);
+                let hot_c = hot.unwrap_or(sys_highlight_text);
+                let pressed_c = pressed.unwrap_or(sys_btn_text);
+                let disabled_c = disabled.unwrap_or(sys_gray_text);
+                let defaulted_c = defaulted.unwrap_or(sys_highlight_text);
+                ButtonIconPalette::States([
+                    normal_c,
+                    hot_c,
+                    pressed_c,
+                    disabled_c,
+                    defaulted_c,
+                    hot_c,
+                ])
+            }
+            None => ButtonIconPalette::Single(sys_btn_text),
+        },
+    }
+}
+
+pub fn button_icon_palette() -> ButtonIconPalette {
+    let mode = current_mode();
+    let sys_btn_text = unsafe { GetSysColor(COLOR_BTNTEXT) };
+    let sys_highlight_text = unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) };
+    let sys_gray_text = unsafe { GetSysColor(COLOR_GRAYTEXT) };
+    let themed_states = if mode == ThemeMode::HighContrast {
+        unsafe {
+            // Use a null HWND so a previously applied DarkMode_Explorer theme does not shadow the lookup.
+            let ht = OpenThemeData(ptr::null_mut(), to_wide("Button").as_ptr());
+            if ht != 0 {
+                let read = |state: i32| -> Option<COLORREF> {
+                    let mut c: COLORREF = 0;
+                    if GetThemeColor(ht, BP_PUSHBUTTON, state, TMT_TEXTCOLOR, &mut c) == 0 {
+                        Some(c)
+                    } else {
+                        None
+                    }
+                };
+                let states = [
+                    read(PBS_NORMAL),
+                    read(PBS_HOT),
+                    read(PBS_PRESSED),
+                    read(PBS_DISABLED),
+                    read(PBS_DEFAULTED),
+                ];
+                CloseThemeData(ht);
+                Some(states)
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+    button_icon_palette_for_mode(
+        mode,
+        sys_btn_text,
+        sys_highlight_text,
+        sys_gray_text,
+        themed_states,
+    )
 }
 
 fn set_preferred_app_mode(mode: i32) {
@@ -367,7 +460,7 @@ pub fn restore_app_theme() {
 /// Returns `true` if a window message indicates a theme or High Contrast change.
 pub fn is_theme_change_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
     match msg {
-        WM_THEMECHANGED => true,
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => true,
         WM_SETTINGCHANGE => {
             if lp == 0 {
                 return wp == 0
@@ -1564,9 +1657,56 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_button_icon_palette_maps_states_and_fallbacks() {
+        let btn = 0x0020_2020;
+        let hi = 0x00E3_F5FF;
+        let gray = 0x0067_6767;
+        let press = 0x0011_2233;
+        let def = 0x0044_5566;
+
+        assert_eq!(
+            button_icon_palette_for_mode(ThemeMode::Dark, btn, hi, gray, None),
+            ButtonIconPalette::Single(DARK_TEXT)
+        );
+        assert_eq!(
+            button_icon_palette_for_mode(ThemeMode::Light, btn, hi, gray, None),
+            ButtonIconPalette::Single(btn)
+        );
+        assert_eq!(
+            button_icon_palette_for_mode(ThemeMode::HighContrast, btn, hi, gray, None),
+            ButtonIconPalette::Single(btn)
+        );
+        assert_eq!(
+            button_icon_palette_for_mode(
+                ThemeMode::HighContrast,
+                btn,
+                hi,
+                gray,
+                Some([None, None, None, None, None]),
+            ),
+            ButtonIconPalette::States([btn, hi, btn, gray, hi, hi])
+        );
+        assert_eq!(
+            button_icon_palette_for_mode(
+                ThemeMode::HighContrast,
+                btn,
+                hi,
+                gray,
+                Some([Some(btn), Some(hi), Some(press), Some(gray), Some(def)]),
+            ),
+            ButtonIconPalette::States([btn, hi, press, gray, def, hi])
+        );
+        if is_high_contrast() {
+            let live = button_icon_palette();
+            assert_eq!(live.as_slice()[0], unsafe { GetSysColor(COLOR_BTNTEXT) });
+        }
+    }
+
+    #[test]
     fn detects_immersive_color_set_settingchange() {
         let wide = to_wide("ImmersiveColorSet");
         assert!(is_theme_change_msg(WM_THEMECHANGED, 0, 0));
+        assert!(is_theme_change_msg(WM_SYSCOLORCHANGE, 0, 0));
         assert!(is_theme_change_msg(
             WM_SETTINGCHANGE,
             0,
