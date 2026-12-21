@@ -36,6 +36,14 @@ pub const WM_APP_CONVERT_CLIPBOARD: u32 = 0x0468;
 pub const WM_APP_SET_CHARSET: u32 = 0x0469;
 pub const WM_APP_SWITCH_NOTIFY: u32 = 0x046B;
 
+pub fn main_window_title(elevated: bool) -> &'static str {
+    if elevated {
+        "NeoUnikey 4.6 RC2 (Admin)"
+    } else {
+        "NeoUnikey 4.6 RC2"
+    }
+}
+
 pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -628,5 +636,11 @@ mod tests {
             assert!(!hicon.is_null(), "icon failed at size {size}");
             unsafe { DestroyIcon(hicon) };
         }
+    }
+
+    #[test]
+    fn main_window_title_appends_admin_when_elevated() {
+        assert_eq!(main_window_title(false), "NeoUnikey 4.6 RC2");
+        assert_eq!(main_window_title(true), "NeoUnikey 4.6 RC2 (Admin)");
     }
 }

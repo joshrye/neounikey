@@ -62,8 +62,8 @@ use crate::win32::admin::{self, AdminOpResult};
 use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
 use crate::win32::{
-    create_ui_font, get_window_text, icons, instance, msg_box, open_file_dialog, render_glyph_icon,
-    save_file_dialog, set_window_text, to_wide,
+    create_ui_font, get_window_text, icons, instance, main_window_title, msg_box, open_file_dialog,
+    render_glyph_icon, save_file_dialog, set_window_text, to_wide,
 };
 
 // Control IDs matching UniKeyNT resources
@@ -843,7 +843,7 @@ pub fn show_config_dialog() {
     }
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyConfigDlg",
-        "NeoUnikey 4.6 RC2",
+        main_window_title(admin::is_elevated()),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CONFIG_W,
         CONFIG_H_EXPANDED,
