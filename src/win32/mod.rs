@@ -4,13 +4,13 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateBitmap,
     CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET, DIB_RGB_COLORS,
-    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
-    EnumFontFamiliesExW, FW_BOLD, FW_NORMAL, GdiFlush, GetDC, HBITMAP, HFONT, LOGFONTW, RGBQUAD,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
+    DeleteDC, DeleteObject, EnumFontFamiliesExW, FIXED, FW_BOLD, FW_NORMAL, GDI_ERROR,
+    GGO_GRAY8_BITMAP, GLYPHMETRICS, GetDC, GetGlyphOutlineW, GetTextMetricsW, HBITMAP, HFONT,
+    LOGFONTW, MAT2, RGBQUAD, ReleaseDC, SelectObject, TEXTMETRICW,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -200,10 +200,116 @@ pub fn create_icon_font(height: i32) -> HFONT {
     create_font(icon_font_family(), height, false, ANTIALIASED_QUALITY)
 }
 
+/// Rasterizes a single icon glyph into a top-down `size x size` buffer of linear coverage
+/// bytes (`0..=255`) using `GetGlyphOutlineW(GGO_GRAY8_BITMAP)`.
+///
+/// Using `GGO_GRAY8_BITMAP` avoids GDI `DrawTextW`'s gamma-encoded white-on-black alpha
+/// (which collapses low coverages and boosts every edge pixel to >= 40% opacity, making icons
+/// look harsh and jagged when composited onto light backgrounds).
+fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
+    let size = size.max(1);
+    let mut alpha = vec![0u8; (size * size) as usize];
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return alpha;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return alpha;
+        }
+        let font = create_icon_font(-size);
+        if font.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return alpha;
+        }
+        let old_font = SelectObject(mem_dc, font);
+
+        let mut tm: TEXTMETRICW = std::mem::zeroed();
+        let has_tm = GetTextMetricsW(mem_dc, &mut tm) != 0;
+        let mat = MAT2 {
+            eM11: FIXED { fract: 0, value: 1 },
+            eM12: FIXED { fract: 0, value: 0 },
+            eM21: FIXED { fract: 0, value: 0 },
+            eM22: FIXED { fract: 0, value: 1 },
+        };
+        let mut gm: GLYPHMETRICS = std::mem::zeroed();
+        let buf_size = GetGlyphOutlineW(
+            mem_dc,
+            glyph as u32,
+            GGO_GRAY8_BITMAP,
+            &mut gm,
+            0,
+            ptr::null_mut(),
+            &mat,
+        );
+        if buf_size != 0 && buf_size != GDI_ERROR as u32 {
+            let mut raw = vec![0u8; buf_size as usize];
+            let ret = GetGlyphOutlineW(
+                mem_dc,
+                glyph as u32,
+                GGO_GRAY8_BITMAP,
+                &mut gm,
+                buf_size,
+                raw.as_mut_ptr().cast::<c_void>(),
+                &mat,
+            );
+            if ret != GDI_ERROR as u32 {
+                let bw = gm.gmBlackBoxX as i32;
+                let bh = gm.gmBlackBoxY as i32;
+                let stride = ((gm.gmBlackBoxX as usize + 3) / 4) * 4;
+                // Center within the em cell so 16x16-grid icon fonts keep straight strokes
+                // locked to whole pixels; fall back to black-box centering if a glyph overflows.
+                let (ox, oy) = if has_tm {
+                    let cell_ox = (size - gm.gmCellIncX as i32) / 2 + gm.gmptGlyphOrigin.x;
+                    let cell_oy = (size - tm.tmHeight) / 2 + tm.tmAscent - gm.gmptGlyphOrigin.y;
+                    if cell_ox < 0
+                        || cell_oy < 0
+                        || cell_ox + bw > size
+                        || cell_oy + bh > size
+                    {
+                        ((size - bw) / 2, (size - bh) / 2)
+                    } else {
+                        (cell_ox, cell_oy)
+                    }
+                } else {
+                    ((size - bw) / 2, (size - bh) / 2)
+                };
+
+                for y in 0..bh {
+                    let dy = oy + y;
+                    if dy < 0 || dy >= size {
+                        continue;
+                    }
+                    let row_off = y as usize * stride;
+                    for x in 0..bw {
+                        let dx = ox + x;
+                        if dx < 0 || dx >= size {
+                            continue;
+                        }
+                        let cov = raw.get(row_off + x as usize).copied().unwrap_or(0).min(64) as u32;
+                        if cov > 0 {
+                            alpha[(dy * size + dx) as usize] = ((cov * 255 + 32) / 64) as u8;
+                        }
+                    }
+                }
+            }
+        }
+
+        SelectObject(mem_dc, old_font);
+        DeleteObject(font);
+        DeleteDC(mem_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+    }
+    alpha
+}
+
 /// Renders a single icon glyph into a 32-bit premultiplied-alpha ARGB `HBITMAP`.
 pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
     let size = size.max(1);
-    let glyph_px = (size * 7 / 8).max(8);
+    let alpha = rasterize_glyph_alpha(glyph, size);
     let tr = color & 0xFF;
     let tg = (color >> 8) & 0xFF;
     let tb = (color >> 16) & 0xFF;
@@ -211,11 +317,6 @@ pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
     unsafe {
         let screen_dc = GetDC(ptr::null_mut());
         if screen_dc.is_null() {
-            return ptr::null_mut();
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_null() {
-            ReleaseDC(ptr::null_mut(), screen_dc);
             return ptr::null_mut();
         }
         let bi = BITMAPINFO {
@@ -240,56 +341,28 @@ pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
             }],
         };
         let mut bits: *mut c_void = ptr::null_mut();
-        let hbm = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        let hbm = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        ReleaseDC(ptr::null_mut(), screen_dc);
         if hbm.is_null() {
-            DeleteDC(mem_dc);
-            ReleaseDC(ptr::null_mut(), screen_dc);
             return ptr::null_mut();
         }
-        let old_bm = SelectObject(mem_dc, hbm);
-        let font = create_icon_font(-glyph_px);
-        let old_font = SelectObject(mem_dc, font);
-        SetBkMode(mem_dc, TRANSPARENT as i32);
-        SetTextColor(mem_dc, rgb(255, 255, 255));
-        let ch = [glyph as u16];
-        let mut rc = RECT {
-            left: 0,
-            top: 0,
-            right: size,
-            bottom: size,
-        };
-        DrawTextW(
-            mem_dc,
-            ch.as_ptr(),
-            1,
-            &mut rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        GdiFlush();
 
         if !bits.is_null() {
             let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
-            for px in pixels {
-                let r = (*px >> 16) & 0xFF;
-                let g = (*px >> 8) & 0xFF;
-                let b = *px & 0xFF;
-                let a = r.max(g).max(b);
-                if a == 0 {
-                    *px = 0;
-                } else {
-                    let pr = (tr * a + 127) / 255;
-                    let pg = (tg * a + 127) / 255;
-                    let pb = (tb * a + 127) / 255;
-                    *px = (a << 24) | (pr << 16) | (pg << 8) | pb;
+            for y in 0..size {
+                let src_row = (y * size) as usize;
+                let dst_row = ((size - 1 - y) * size) as usize;
+                for x in 0..size as usize {
+                    let a = alpha[src_row + x] as u32;
+                    if a > 0 {
+                        let pr = (tr * a + 127) / 255;
+                        let pg = (tg * a + 127) / 255;
+                        let pb = (tb * a + 127) / 255;
+                        pixels[dst_row + x] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                    }
                 }
             }
         }
-
-        SelectObject(mem_dc, old_font);
-        DeleteObject(font);
-        SelectObject(mem_dc, old_bm);
-        DeleteDC(mem_dc);
-        ReleaseDC(ptr::null_mut(), screen_dc);
         hbm
     }
 }
@@ -560,13 +633,31 @@ mod tests {
             icons::INFO,
         ];
         for glyph in all_icons {
+            let alpha = rasterize_glyph_alpha(glyph, 16);
+            assert!(
+                alpha.iter().any(|&a| a > 0),
+                "empty alpha for U+{:04X}",
+                glyph as u32
+            );
             let hbm = render_glyph_bitmap(glyph, 16, rgb(0, 0, 0));
             assert!(!hbm.is_null(), "bitmap failed for U+{:04X}", glyph as u32);
             unsafe { DeleteObject(hbm) };
         }
-        // Test odd non-multiple-of-8 size (e.g. 125% DPI = 20px) for 1-bpp mask stride
-        let hicon = render_glyph_icon(icons::SETTINGS, 20, rgb(0, 0, 0));
-        assert!(!hicon.is_null());
-        unsafe { DestroyIcon(hicon) };
+        // Curved/diagonal glyphs must keep true linear low-alpha edge coverage (< 96),
+        // rather than GDI DrawTextW's gamma-boosted white-on-black alpha (min non-zero >= 104).
+        for glyph in [icons::SETTINGS, icons::REFRESH, icons::GLOBE] {
+            let alpha = rasterize_glyph_alpha(glyph, 16);
+            assert!(
+                alpha.iter().any(|&a| (1..96).contains(&a)),
+                "missing low-alpha AA edge pixels for U+{:04X}",
+                glyph as u32
+            );
+        }
+        // Test common DPI sizes including odd non-multiple-of-8 20px (125% DPI) for 1-bpp mask stride
+        for size in [16, 20, 24, 32] {
+            let hicon = render_glyph_icon(icons::SETTINGS, size, rgb(0, 0, 0));
+            assert!(!hicon.is_null(), "icon failed at size {size}");
+            unsafe { DestroyIcon(hicon) };
+        }
     }
 }

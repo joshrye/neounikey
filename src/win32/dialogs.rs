@@ -17,8 +17,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
-    BCM_SETIMAGELIST, BST_CHECKED, BST_UNCHECKED, BUTTON_IMAGELIST, BUTTON_IMAGELIST_ALIGN_LEFT,
-    HIMAGELIST, ILC_COLOR32, ILC_MASK, ImageList_Create, ImageList_Destroy, ImageList_ReplaceIcon,
+    BCM_SETIMAGELIST, BST_CHECKED, BST_UNCHECKED, BUTTON_IMAGELIST, BUTTON_IMAGELIST_ALIGN_CENTER,
+    BUTTON_IMAGELIST_ALIGN_LEFT, HIMAGELIST, ILC_COLOR32, ImageList_Create, ImageList_Destroy,
+    ImageList_ReplaceIcon,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -59,8 +60,8 @@ use crate::tables::KEY_COMMANDS;
 use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
 use crate::win32::{
-    create_icon_font, create_ui_font, get_window_text, icons, instance, msg_box, open_file_dialog,
-    render_glyph_icon, save_file_dialog, set_window_text, to_wide,
+    create_ui_font, get_window_text, icons, instance, msg_box, open_file_dialog, render_glyph_icon,
+    save_file_dialog, set_window_text, to_wide,
 };
 
 // Control IDs matching UniKeyNT resources
@@ -176,10 +177,8 @@ struct DialogCtx {
     hwnd: HWND,
     dpi: u32,
     font: HFONT,
-    icon_font: HFONT,
     ctrls: Vec<CtrlLayout>,
-    icon_only_ctrls: Vec<HWND>,
-    btn_icons: Vec<(HWND, char)>,
+    btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
 }
 
@@ -189,9 +188,7 @@ impl Default for DialogCtx {
             hwnd: ptr::null_mut(),
             dpi: 96,
             font: ptr::null_mut(),
-            icon_font: ptr::null_mut(),
             ctrls: Vec::new(),
-            icon_only_ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
         }
@@ -374,7 +371,7 @@ fn create_dialog_window(
     style: WINDOW_STYLE,
     client_w: i32,
     client_h: i32,
-) -> (HWND, u32, HFONT, HFONT) {
+) -> (HWND, u32, HFONT) {
     let dpi = system_dpi();
     let full_style = style | WS_VISIBLE;
     let (w, h) = window_size_for_client(full_style, 0, client_w, client_h, dpi);
@@ -397,24 +394,21 @@ fn create_dialog_window(
             ptr::null_mut(),
         )
     };
-    let (font, icon_font) = if hwnd.is_null() {
-        (ptr::null_mut(), ptr::null_mut())
+    let font = if hwnd.is_null() {
+        ptr::null_mut()
     } else {
-        (
-            create_ui_font(-scale_px(UI_FONT_HEIGHT_96, dpi), false),
-            create_icon_font(-scale_px(UI_FONT_HEIGHT_96, dpi)),
-        )
+        create_ui_font(-scale_px(UI_FONT_HEIGHT_96, dpi), false)
     };
-    (hwnd, dpi, font, icon_font)
+    (hwnd, dpi, font)
 }
 
-unsafe fn set_button_icon(btn: HWND, glyph: char, dpi: u32) -> HIMAGELIST {
+unsafe fn set_button_icon(btn: HWND, glyph: char, dpi: u32, centered: bool) -> HIMAGELIST {
     let size = scale_px(16, dpi).max(12);
     let hicon = render_glyph_icon(glyph, size, unsafe { GetSysColor(COLOR_BTNTEXT) });
     if hicon.is_null() {
         return 0;
     }
-    let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 1, 0) };
+    let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32, 1, 0) };
     if himl == 0 {
         unsafe { DestroyIcon(hicon) };
         return 0;
@@ -423,15 +417,31 @@ unsafe fn set_button_icon(btn: HWND, glyph: char, dpi: u32) -> HIMAGELIST {
         ImageList_ReplaceIcon(himl, -1, hicon);
         DestroyIcon(hicon);
     }
+    let (u_align, margin) = if centered {
+        (
+            BUTTON_IMAGELIST_ALIGN_CENTER,
+            RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        )
+    } else {
+        (
+            BUTTON_IMAGELIST_ALIGN_LEFT,
+            RECT {
+                left: scale_px(4, dpi),
+                top: 0,
+                right: scale_px(2, dpi),
+                bottom: 0,
+            },
+        )
+    };
     let bil = BUTTON_IMAGELIST {
         himl,
-        margin: RECT {
-            left: scale_px(4, dpi),
-            top: 0,
-            right: scale_px(2, dpi),
-            bottom: 0,
-        },
-        uAlign: BUTTON_IMAGELIST_ALIGN_LEFT,
+        margin,
+        uAlign: u_align,
     };
     unsafe {
         SendMessageW(
@@ -448,14 +458,15 @@ fn update_button_icon(kind: DialogKind, btn: HWND, glyph: char, dpi: u32) {
     if btn.is_null() || unsafe { IsWindow(btn) } == 0 {
         return;
     }
-    let new_himl = unsafe { set_button_icon(btn, glyph, dpi) };
+    let new_himl = unsafe { set_button_icon(btn, glyph, dpi, false) };
     let old_himl = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
-        if let Some((_, g)) = ctx.btn_icons.iter_mut().find(|(h, _)| *h == btn) {
+        if let Some((_, g, centered)) = ctx.btn_icons.iter_mut().find(|(h, _, _)| *h == btn) {
             *g = glyph;
+            *centered = false;
         } else {
-            ctx.btn_icons.push((btn, glyph));
+            ctx.btn_icons.push((btn, glyph, false));
         }
         if let Some((_, old)) = ctx.icon_lists.iter_mut().find(|(h, _)| *h == btn) {
             let prev = *old;
@@ -474,25 +485,21 @@ fn update_button_icon(kind: DialogKind, btn: HWND, glyph: char, dpi: u32) {
 fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
     let dpi = cb.dpi;
     let font = cb.font;
-    let icon_font = cb.icon_font;
-    let (old_font, old_icon_font, old_lists) = {
+    let (old_font, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
         if matches!(kind, DialogKind::Config) {
             ui.expanded = true;
         }
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
-        let prev_icon_font = ctx.icon_font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         ctx.hwnd = hwnd;
         ctx.dpi = dpi;
         ctx.font = font;
-        ctx.icon_font = icon_font;
         ctx.ctrls = cb.ctrls;
-        ctx.icon_only_ctrls = cb.icon_only_ctrls;
         ctx.btn_icons = cb.btn_icons;
         ctx.icon_lists = cb.icon_lists;
-        (prev_font, prev_icon_font, prev_lists)
+        (prev_font, prev_lists)
     };
     unsafe {
         for (_, himl) in old_lists {
@@ -502,9 +509,6 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
         }
         if !old_font.is_null() && old_font != font {
             DeleteObject(old_font);
-        }
-        if !old_icon_font.is_null() && old_icon_font != icon_font {
-            DeleteObject(old_icon_font);
         }
     }
     let actual_dpi = window_dpi(hwnd);
@@ -518,24 +522,19 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
         return;
     }
     let new_font = create_ui_font(-scale_px(UI_FONT_HEIGHT_96, new_dpi), false);
-    let new_icon_font = create_icon_font(-scale_px(UI_FONT_HEIGHT_96, new_dpi));
-    let (client_w, client_h, old_font, old_icon_font, ctrls, icon_only, btn_icons, old_lists) = {
+    let (client_w, client_h, old_font, ctrls, btn_icons, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
         let (cw, ch) = dialog_client_size(&ui, kind);
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
-        let prev_icon_font = ctx.icon_font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         ctx.dpi = new_dpi;
         ctx.font = new_font;
-        ctx.icon_font = new_icon_font;
         (
             cw,
             ch,
             prev_font,
-            prev_icon_font,
             ctx.ctrls.clone(),
-            ctx.icon_only_ctrls.clone(),
             ctx.btn_icons.clone(),
             prev_lists,
         )
@@ -568,12 +567,7 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
         }
         for c in ctrls {
             if IsWindow(c.hwnd) != 0 {
-                let f = if icon_only.contains(&c.hwnd) {
-                    new_icon_font
-                } else {
-                    new_font
-                };
-                SendMessageW(c.hwnd, WM_SETFONT, f as WPARAM, 0);
+                SendMessageW(c.hwnd, WM_SETFONT, new_font as WPARAM, 0);
                 SetWindowPos(
                     c.hwnd,
                     ptr::null_mut(),
@@ -585,9 +579,9 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
                 );
             }
         }
-        for (btn, glyph) in btn_icons {
+        for (btn, glyph, centered) in btn_icons {
             if IsWindow(btn) != 0 {
-                let himl = set_button_icon(btn, glyph, new_dpi);
+                let himl = set_button_icon(btn, glyph, new_dpi, centered);
                 if himl != 0 {
                     new_lists.push((btn, himl));
                 }
@@ -601,9 +595,6 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
         InvalidateRect(hwnd, ptr::null(), 1);
         if !old_font.is_null() {
             DeleteObject(old_font);
-        }
-        if !old_icon_font.is_null() {
-            DeleteObject(old_icon_font);
         }
     }
     let stale_lists = {
@@ -637,7 +628,7 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 }
 
 fn destroy_dialog_ctx(kind: DialogKind) {
-    let (old_font, old_icon_font, old_lists) = {
+    let (old_font, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
         if matches!(kind, DialogKind::Config) {
             ui.orig_hotkey_edit_proc = None;
@@ -647,10 +638,9 @@ fn destroy_dialog_ctx(kind: DialogKind) {
         }
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
-        let prev_icon_font = ctx.icon_font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         *ctx = DialogCtx::default();
-        (prev_font, prev_icon_font, prev_lists)
+        (prev_font, prev_lists)
     };
     unsafe {
         for (_, himl) in old_lists {
@@ -661,32 +651,25 @@ fn destroy_dialog_ctx(kind: DialogKind) {
         if !old_font.is_null() {
             DeleteObject(old_font);
         }
-        if !old_icon_font.is_null() {
-            DeleteObject(old_icon_font);
-        }
     }
 }
 
 struct CtrlBuilder {
     parent: HWND,
     font: HFONT,
-    icon_font: HFONT,
     dpi: u32,
     ctrls: Vec<CtrlLayout>,
-    icon_only_ctrls: Vec<HWND>,
-    btn_icons: Vec<(HWND, char)>,
+    btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
 }
 
 impl CtrlBuilder {
-    fn new(parent: HWND, font: HFONT, icon_font: HFONT, dpi: u32) -> Self {
+    fn new(parent: HWND, font: HFONT, dpi: u32) -> Self {
         Self {
             parent,
             font,
-            icon_font,
             dpi,
             ctrls: Vec::new(),
-            icon_only_ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
         }
@@ -740,8 +723,8 @@ impl CtrlBuilder {
     ) -> HWND {
         let hwnd = unsafe { self.add(class, text, style, ex_style, x, y, w, h, id) };
         if !hwnd.is_null() {
-            self.btn_icons.push((hwnd, glyph));
-            let himl = unsafe { set_button_icon(hwnd, glyph, self.dpi) };
+            self.btn_icons.push((hwnd, glyph, false));
+            let himl = unsafe { set_button_icon(hwnd, glyph, self.dpi, false) };
             if himl != 0 {
                 self.icon_lists.push((hwnd, himl));
             }
@@ -759,26 +742,13 @@ impl CtrlBuilder {
         h: i32,
         id: usize,
     ) -> HWND {
-        let mut buf = [0u8; 4];
-        let text = glyph.encode_utf8(&mut buf);
-        let hwnd = unsafe {
-            mk_ctrl(
-                self.parent,
-                self.icon_font,
-                "BUTTON",
-                text,
-                style,
-                0,
-                scale_px(x, self.dpi),
-                scale_px(y, self.dpi),
-                scale_px(w, self.dpi),
-                scale_px(h, self.dpi),
-                id,
-            )
-        };
+        let hwnd = unsafe { self.add("BUTTON", "", style, 0, x, y, w, h, id) };
         if !hwnd.is_null() {
-            self.ctrls.push(CtrlLayout { hwnd, x, y, w, h });
-            self.icon_only_ctrls.push(hwnd);
+            self.btn_icons.push((hwnd, glyph, true));
+            let himl = unsafe { set_button_icon(hwnd, glyph, self.dpi, true) };
+            if himl != 0 {
+                self.icon_lists.push((hwnd, himl));
+            }
         }
         hwnd
     }
@@ -871,7 +841,7 @@ pub fn show_config_dialog() {
         }
         return;
     }
-    let (hwnd, dpi, font, icon_font) = create_dialog_window(
+    let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyConfigDlg",
         "NeoUnikey 4.6 RC2",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -886,7 +856,7 @@ pub fn show_config_dialog() {
         ui.hotkey_key_vk = pref.switch_hotkey.key_vk;
     }
     let vi = pref.viet_gui;
-    let mut cb = CtrlBuilder::new(hwnd, font, icon_font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("BUTTON", if vi { "Điều khiển" } else { "Settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 358, 110, 0);
         cb.add("STATIC", if vi { "Bảng mã:" } else { "Character set:" }, SS_LEFT, 0, 22, 34, 90, 20, 0);
@@ -1237,7 +1207,7 @@ pub fn show_toolkit_dialog() {
         }
         return;
     }
-    let (hwnd, dpi, font, icon_font) = create_dialog_window(
+    let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyToolkitDlg",
         "UniKey Toolkit",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -1247,7 +1217,7 @@ pub fn show_toolkit_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, icon_font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("BUTTON", "Character set", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
         cb.add("STATIC", "Source:", SS_LEFT, 0, 22, 34, 68, 20, 0);
@@ -1457,7 +1427,7 @@ pub fn show_macro_dialog() {
         }
         return;
     }
-    let (hwnd, dpi, font, icon_font) = create_dialog_window(
+    let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyMacroDlg",
         "Macro Definition",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -1467,7 +1437,7 @@ pub fn show_macro_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, icon_font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("STATIC", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
         cb.add("STATIC", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
@@ -1639,7 +1609,7 @@ pub fn show_keymap_dialog() {
         }
         return;
     }
-    let (hwnd, dpi, font, icon_font) = create_dialog_window(
+    let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyKeyMapDlg",
         "User-defined Input Method",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -1649,7 +1619,7 @@ pub fn show_keymap_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, icon_font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("BUTTON", "Built-in input methods", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
         cb.add("BUTTON", "Load this method", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
@@ -1866,7 +1836,7 @@ pub fn show_about_dialog() {
         }
         return;
     }
-    let (hwnd, dpi, font, icon_font) = create_dialog_window(
+    let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyAboutDlg",
         "About NeoUnikey (UniKey 4.6 RC2 rewrite)",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
@@ -1876,7 +1846,7 @@ pub fn show_about_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, icon_font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("STATIC", "NeoUnikey - Vietnamese Input Method (Rust)", SS_LEFT, 0, 18, 16, 370, 20, 0);
         cb.add("STATIC", "Original Author: Pham Kim Long, CTU Prague (UniKey 4.6 RC2 Build 230919)", SS_LEFT, 0, 18, 38, 380, 18, 0);
