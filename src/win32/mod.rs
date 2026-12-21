@@ -1,18 +1,25 @@
 //! Safe Win32 helpers backed by `windows-sys`.
 
+use std::ffi::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND};
+use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CreateFontIndirectW, DEFAULT_CHARSET, FW_BOLD, FW_NORMAL, HFONT, LOGFONTW,
+    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateBitmap,
+    CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DEFAULT_CHARSET, DIB_RGB_COLORS,
+    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
+    EnumFontFamiliesExW, FW_BOLD, FW_NORMAL, GdiFlush, GetDC, HBITMAP, HFONT, LOGFONTW, RGBQUAD,
+    ReleaseDC, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, GetWindowTextW, MESSAGEBOX_STYLE, MessageBoxW, SetWindowTextW, WM_USER,
+    CreateIconIndirect, GetWindowTextLengthW, GetWindowTextW, HICON, ICONINFO, MESSAGEBOX_STYLE,
+    MessageBoxW, SetWindowTextW, WM_USER,
 };
 
 pub mod clipboard;
@@ -62,16 +69,254 @@ pub fn msg_box(hwnd: HWND, text: &str, caption: &str, flags: MESSAGEBOX_STYLE) -
     unsafe { MessageBoxW(hwnd, wt.as_ptr(), wc.as_ptr(), flags) }
 }
 
-pub fn create_ui_font(height: i32, bold: bool) -> HFONT {
+/// Icon codepoints present in both `Segoe Fluent Icons` (Windows 11) and `Segoe MDL2 Assets` (Windows 10).
+pub mod icons {
+    pub const QUICK_NOTE: char = '\u{E70B}';
+    pub const CHEVRON_DOWN: char = '\u{E70D}';
+    pub const CHEVRON_UP: char = '\u{E70E}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const ADD: char = '\u{E710}';
+    pub const CANCEL: char = '\u{E711}';
+    pub const MORE: char = '\u{E712}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const REFRESH: char = '\u{E72C}';
+    pub const CHECK_MARK: char = '\u{E73E}';
+    pub const UP: char = '\u{E74A}';
+    pub const DOWN: char = '\u{E74B}';
+    pub const DELETE: char = '\u{E74D}';
+    pub const SAVE: char = '\u{E74E}';
+    pub const KEYBOARD: char = '\u{E765}';
+    pub const GLOBE: char = '\u{E774}';
+    pub const POWER_BUTTON: char = '\u{E7E8}';
+    pub const CLEAR: char = '\u{E894}';
+    pub const SYNC: char = '\u{E895}';
+    pub const HELP: char = '\u{E897}';
+    pub const SWITCH: char = '\u{E8AB}';
+    pub const CHROME_CLOSE: char = '\u{E8BB}';
+    pub const FOLDER_OPEN: char = '\u{E8E5}';
+    pub const REPAIR: char = '\u{E90F}';
+    pub const INFO: char = '\u{E946}';
+}
+
+/// Returns `true` when running on Windows 11 (NT 10.0 build 22000 or newer).
+pub fn is_windows_11() -> bool {
+    static IS_WIN11: OnceLock<bool> = OnceLock::new();
+    *IS_WIN11.get_or_init(|| {
+        #[repr(C)]
+        struct OsVersionInfoW {
+            dw_os_version_info_size: u32,
+            dw_major_version: u32,
+            dw_minor_version: u32,
+            dw_build_number: u32,
+            dw_platform_id: u32,
+            sz_csd_version: [u16; 128],
+        }
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+        unsafe {
+            let ntdll = GetModuleHandleW(to_wide("ntdll.dll").as_ptr());
+            if ntdll.is_null() {
+                return false;
+            }
+            let Some(proc) = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr().cast::<u8>()) else {
+                return false;
+            };
+            let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+            let mut info: OsVersionInfoW = std::mem::zeroed();
+            info.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
+            rtl_get_version(&mut info) == 0
+                && (info.dw_major_version > 10
+                    || (info.dw_major_version == 10 && info.dw_build_number >= 22000))
+        }
+    })
+}
+
+fn font_exists(face: &str) -> bool {
+    unsafe extern "system" fn enum_proc(
+        _lf: *const LOGFONTW,
+        _tm: *const TEXTMETRICW,
+        _font_type: u32,
+        lp: LPARAM,
+    ) -> i32 {
+        unsafe { *(lp as *mut bool) = true };
+        0
+    }
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfCharSet = DEFAULT_CHARSET;
+    let w = to_wide(face);
+    let copy_len = w.len().min(lf.lfFaceName.len());
+    lf.lfFaceName[..copy_len].copy_from_slice(&w[..copy_len]);
+    let mut found = false;
+    unsafe {
+        let dc = GetDC(ptr::null_mut());
+        if !dc.is_null() {
+            EnumFontFamiliesExW(dc, &lf, Some(enum_proc), &mut found as *mut bool as LPARAM, 0);
+            ReleaseDC(ptr::null_mut(), dc);
+        }
+    }
+    found
+}
+
+/// Returns `"Segoe UI Variable Text"` on Windows 11 (when installed), else `"Segoe UI"`.
+pub fn ui_font_family() -> &'static str {
+    static FACE: OnceLock<&'static str> = OnceLock::new();
+    FACE.get_or_init(|| {
+        if is_windows_11() && font_exists("Segoe UI Variable Text") {
+            "Segoe UI Variable Text"
+        } else {
+            "Segoe UI"
+        }
+    })
+}
+
+/// Returns `"Segoe Fluent Icons"` on Windows 11 (when installed), else `"Segoe MDL2 Assets"`.
+pub fn icon_font_family() -> &'static str {
+    static FACE: OnceLock<&'static str> = OnceLock::new();
+    FACE.get_or_init(|| {
+        if is_windows_11() && font_exists("Segoe Fluent Icons") {
+            "Segoe Fluent Icons"
+        } else {
+            "Segoe MDL2 Assets"
+        }
+    })
+}
+
+fn create_font(face: &str, height: i32, bold: bool, quality: u8) -> HFONT {
     let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
     lf.lfHeight = height;
     lf.lfWeight = if bold { FW_BOLD } else { FW_NORMAL } as i32;
     lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfQuality = CLEARTYPE_QUALITY;
-    let face = to_wide("Segoe UI");
-    let copy_len = face.len().min(lf.lfFaceName.len());
-    lf.lfFaceName[..copy_len].copy_from_slice(&face[..copy_len]);
+    lf.lfQuality = quality;
+    let wface = to_wide(face);
+    let copy_len = wface.len().min(lf.lfFaceName.len());
+    lf.lfFaceName[..copy_len].copy_from_slice(&wface[..copy_len]);
     unsafe { CreateFontIndirectW(&lf) }
+}
+
+pub fn create_ui_font(height: i32, bold: bool) -> HFONT {
+    create_font(ui_font_family(), height, bold, CLEARTYPE_QUALITY)
+}
+
+pub fn create_icon_font(height: i32) -> HFONT {
+    create_font(icon_font_family(), height, false, ANTIALIASED_QUALITY)
+}
+
+/// Renders a single icon glyph into a 32-bit premultiplied-alpha ARGB `HBITMAP`.
+pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
+    let size = size.max(1);
+    let glyph_px = (size * 7 / 8).max(8);
+    let tr = color & 0xFF;
+    let tg = (color >> 8) & 0xFF;
+    let tb = (color >> 16) & 0xFF;
+
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return ptr::null_mut();
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return ptr::null_mut();
+        }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size,
+                biHeight: size, // bottom-up 32-bit DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [RGBQUAD {
+                rgbBlue: 0,
+                rgbGreen: 0,
+                rgbRed: 0,
+                rgbReserved: 0,
+            }],
+        };
+        let mut bits: *mut c_void = ptr::null_mut();
+        let hbm = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        if hbm.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return ptr::null_mut();
+        }
+        let old_bm = SelectObject(mem_dc, hbm);
+        let font = create_icon_font(-glyph_px);
+        let old_font = SelectObject(mem_dc, font);
+        SetBkMode(mem_dc, TRANSPARENT as i32);
+        SetTextColor(mem_dc, rgb(255, 255, 255));
+        let ch = [glyph as u16];
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: size,
+            bottom: size,
+        };
+        DrawTextW(
+            mem_dc,
+            ch.as_ptr(),
+            1,
+            &mut rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        GdiFlush();
+
+        if !bits.is_null() {
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+            for px in pixels {
+                let r = (*px >> 16) & 0xFF;
+                let g = (*px >> 8) & 0xFF;
+                let b = *px & 0xFF;
+                let a = r.max(g).max(b);
+                if a == 0 {
+                    *px = 0;
+                } else {
+                    let pr = (tr * a + 127) / 255;
+                    let pg = (tg * a + 127) / 255;
+                    let pb = (tb * a + 127) / 255;
+                    *px = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                }
+            }
+        }
+
+        SelectObject(mem_dc, old_font);
+        DeleteObject(font);
+        SelectObject(mem_dc, old_bm);
+        DeleteDC(mem_dc);
+        ReleaseDC(ptr::null_mut(), screen_dc);
+        hbm
+    }
+}
+
+/// Renders a single icon glyph into a 32-bit alpha `HICON` (caller must call `DestroyIcon`).
+pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
+    let size = size.max(1);
+    let hbm_color = render_glyph_bitmap(glyph, size, color);
+    if hbm_color.is_null() {
+        return ptr::null_mut();
+    }
+    let row_bytes = (((size + 15) / 16) * 2) as usize;
+    let mask_bits = vec![0u8; row_bytes * size as usize];
+    unsafe {
+        let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast::<c_void>());
+        let ii = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        let icon = CreateIconIndirect(&ii);
+        DeleteObject(hbm_color);
+        DeleteObject(hbm_mask);
+        icon
+    }
 }
 
 pub fn open_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)]) -> Option<String> {
@@ -262,5 +507,66 @@ pub mod reg {
         unsafe {
             RegCloseKey(hkey);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    #[test]
+    fn font_selection_matches_os_and_fits_logfont() {
+        let ui_face = ui_font_family();
+        let icon_face = icon_font_family();
+        assert!(ui_face.encode_utf16().count() < 32);
+        assert!(icon_face.encode_utf16().count() < 32);
+        if is_windows_11() {
+            assert!(matches!(ui_face, "Segoe UI Variable Text" | "Segoe UI"));
+            assert!(matches!(icon_face, "Segoe Fluent Icons" | "Segoe MDL2 Assets"));
+        } else {
+            assert_eq!(ui_face, "Segoe UI");
+            assert_eq!(icon_face, "Segoe MDL2 Assets");
+        }
+    }
+
+    #[test]
+    fn all_shared_icons_render_to_bitmap_and_icon() {
+        let all_icons = [
+            icons::QUICK_NOTE,
+            icons::CHEVRON_DOWN,
+            icons::CHEVRON_UP,
+            icons::EDIT,
+            icons::ADD,
+            icons::CANCEL,
+            icons::MORE,
+            icons::SETTINGS,
+            icons::REFRESH,
+            icons::CHECK_MARK,
+            icons::UP,
+            icons::DOWN,
+            icons::DELETE,
+            icons::SAVE,
+            icons::KEYBOARD,
+            icons::GLOBE,
+            icons::POWER_BUTTON,
+            icons::CLEAR,
+            icons::SYNC,
+            icons::HELP,
+            icons::SWITCH,
+            icons::CHROME_CLOSE,
+            icons::FOLDER_OPEN,
+            icons::REPAIR,
+            icons::INFO,
+        ];
+        for glyph in all_icons {
+            let hbm = render_glyph_bitmap(glyph, 16, rgb(0, 0, 0));
+            assert!(!hbm.is_null(), "bitmap failed for U+{:04X}", glyph as u32);
+            unsafe { DeleteObject(hbm) };
+        }
+        // Test odd non-multiple-of-8 size (e.g. 125% DPI = 20px) for 1-bpp mask stride
+        let hicon = render_glyph_icon(icons::SETTINGS, 20, rgb(0, 0, 0));
+        assert!(!hicon.is_null());
+        unsafe { DestroyIcon(hicon) };
     }
 }

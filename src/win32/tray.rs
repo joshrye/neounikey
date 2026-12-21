@@ -5,26 +5,28 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
-    CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    DrawTextW, FillRect, GetDC, RGBQUAD, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLOR_MENUTEXT, CreateBitmap, CreateCompatibleDC,
+    CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, GetSysColor, HBITMAP, RGBQUAD, ReleaseDC,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, HMENU,
-    ICONINFO, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    PostMessageW, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RIGHTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, GetMenuItemCount,
+    HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS, MENUITEMINFOW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, MIIM_BITMAP, PostMessageW, SM_CXSMICON, SetForegroundWindow,
+    SetMenuDefaultItem, SetMenuItemInfoW, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_NULL,
 };
 
 use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
-use crate::win32::{WM_APP_TRAY, create_ui_font, rgb, to_wide};
+use crate::win32::{WM_APP_TRAY, create_ui_font, icons, render_glyph_bitmap, rgb, to_wide};
 
 pub const TRAY_ICON_ID: u32 = 6847;
 
@@ -211,19 +213,49 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         if menu.is_null() {
             return;
         }
+        let dpi = {
+            let d = GetDpiForWindow(hwnd);
+            if d == 0 { 96 } else { d }
+        };
+        let icon_size = GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16);
+        let icon_color = GetSysColor(COLOR_MENUTEXT);
+        let mut bitmaps: Vec<HBITMAP> = Vec::new();
         let add = |m: HMENU, flags: MENU_ITEM_FLAGS, id: usize, label: &str| {
             let w = to_wide(label);
             AppendMenuW(m, flags, id, w.as_ptr());
         };
+        let add_icon = |m: HMENU,
+                        flags: MENU_ITEM_FLAGS,
+                        id: usize,
+                        label: &str,
+                        glyph: char,
+                        bmps: &mut Vec<HBITMAP>| {
+            add(m, flags, id, label);
+            let pos = GetMenuItemCount(m) - 1;
+            if pos >= 0 {
+                let hbm = render_glyph_bitmap(glyph, icon_size, icon_color);
+                if !hbm.is_null() {
+                    let mut mii: MENUITEMINFOW = std::mem::zeroed();
+                    mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                    mii.fMask = MIIM_BITMAP;
+                    mii.hbmpItem = hbm;
+                    if SetMenuItemInfoW(m, pos as u32, 1, &mii) != 0 {
+                        bmps.push(hbm);
+                    } else {
+                        DeleteObject(hbm);
+                    }
+                }
+            }
+        };
         let chk = |cond: bool| if cond { MF_CHECKED } else { MF_UNCHECKED };
 
-        add(menu, MF_STRING, IDM_HELP, if vi { "Hướng dẫn" } else { "Help" });
-        add(menu, MF_STRING, IDM_TOOLKIT, if vi { "Công cụ...[CS+F6]" } else { "Toolkit...[CS+F6]" });
-        add(menu, MF_STRING, IDM_CONVERT_CLIP, if vi { "Chuyển mã nhanh - [CS+F9]" } else { "Convert on the fly - [CS+F9]" });
+        add_icon(menu, MF_STRING, IDM_HELP, if vi { "Hướng dẫn" } else { "Help" }, icons::HELP, &mut bitmaps);
+        add_icon(menu, MF_STRING, IDM_TOOLKIT, if vi { "Công cụ...[CS+F6]" } else { "Toolkit...[CS+F6]" }, icons::REPAIR, &mut bitmaps);
+        add_icon(menu, MF_STRING, IDM_CONVERT_CLIP, if vi { "Chuyển mã nhanh - [CS+F9]" } else { "Convert on the fly - [CS+F9]" }, icons::SWITCH, &mut bitmaps);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(menu, MF_STRING | chk(pref.spell_check_enabled), IDM_TOGGLE_SPELL, if vi { "Bật kiểm tra chính tả" } else { "Enable spell checking" });
         add(menu, MF_STRING | chk(pref.macro_enabled), IDM_TOGGLE_MACRO, if vi { "Cho phép gõ tắt" } else { "Enable macro" });
-        add(menu, MF_STRING, IDM_EDIT_MACRO, if vi { "Soạn bảng gõ tắt..." } else { "Edit macro table..." });
+        add_icon(menu, MF_STRING, IDM_EDIT_MACRO, if vi { "Soạn bảng gõ tắt..." } else { "Edit macro table..." }, icons::EDIT, &mut bitmaps);
 
         let im_menu = CreatePopupMenu();
         let cur_im = pref.input_method;
@@ -233,7 +265,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         add(im_menu, MF_STRING | chk(cur_im == InputMethodId::Viqr as i32), IDM_IM_VIQR, "VIQR");
         add(im_menu, MF_STRING | chk(cur_im == InputMethodId::MicrosoftVi as i32), IDM_IM_MSVI, "Microsoft VI Layout");
         add(im_menu, MF_STRING | chk(cur_im == InputMethodId::UserDefined as i32), IDM_IM_USER, if vi { "Tự định nghĩa" } else { "User-defined" });
-        add(menu, MF_POPUP, im_menu as usize, if vi { "Kiểu gõ" } else { "Input Method" });
+        add_icon(menu, MF_POPUP, im_menu as usize, if vi { "Kiểu gõ" } else { "Input Method" }, icons::KEYBOARD, &mut bitmaps);
 
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         let cs = pref.code_table;
@@ -266,11 +298,11 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         add(other, MF_STRING | chk(cs == CharsetId::Viqr as i32), IDM_CS_VIQR, "VIQR");
         add(other, MF_STRING | chk(cs == CharsetId::UnicodeComp as i32), IDM_CS_UNICOMP, if vi { "Unicode tổ hợp" } else { "Composite Unicode" });
         add(other, MF_STRING | chk(cs == CharsetId::WinCp1258 as i32), IDM_CS_CP1258, "Vietnamese locale CP 1258");
-        add(menu, MF_POPUP, other as usize, if vi { "Bảng mã khác" } else { "Other output character sets" });
+        add_icon(menu, MF_POPUP, other as usize, if vi { "Bảng mã khác" } else { "Other output character sets" }, icons::GLOBE, &mut bitmaps);
 
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-        add(menu, MF_STRING, IDM_CONFIG, if vi { "Bảng điều khiển...[CS+F5]" } else { "Configuration...[CS+F5]" });
-        add(menu, MF_STRING, IDM_EXIT, if vi { "Kết thúc" } else { "Exit" });
+        add_icon(menu, MF_STRING, IDM_CONFIG, if vi { "Bảng điều khiển...[CS+F5]" } else { "Configuration...[CS+F5]" }, icons::SETTINGS, &mut bitmaps);
+        add_icon(menu, MF_STRING, IDM_EXIT, if vi { "Kết thúc" } else { "Exit" }, icons::POWER_BUTTON, &mut bitmaps);
         SetMenuDefaultItem(menu, IDM_CONFIG as u32, 0);
 
         let mut pt = POINT::default();
@@ -279,5 +311,8 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
+        for hbm in bitmaps {
+            DeleteObject(hbm);
+        }
     }
 }
