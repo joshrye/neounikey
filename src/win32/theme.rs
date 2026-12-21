@@ -120,13 +120,13 @@ impl SyncBrush {
     }
 }
 
-fn bg_brush() -> HBRUSH {
+pub(crate) fn bg_brush() -> HBRUSH {
     static BR: OnceLock<SyncBrush> = OnceLock::new();
     BR.get_or_init(|| SyncBrush(unsafe { CreateSolidBrush(DARK_BG) } as usize))
         .get()
 }
 
-fn ctrl_brush() -> HBRUSH {
+pub(crate) fn ctrl_brush() -> HBRUSH {
     static BR: OnceLock<SyncBrush> = OnceLock::new();
     BR.get_or_init(|| SyncBrush(unsafe { CreateSolidBrush(DARK_CTRL_BG) } as usize))
         .get()
@@ -761,7 +761,7 @@ fn dpi_for_window(hwnd: HWND) -> u32 {
     }
 }
 
-fn scale(px: i32, dpi: u32) -> i32 {
+pub(crate) fn scale(px: i32, dpi: u32) -> i32 {
     let v = px as i64;
     let d = dpi as i64;
     if v >= 0 {

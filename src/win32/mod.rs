@@ -26,6 +26,7 @@ pub mod admin;
 pub mod clipboard;
 pub mod dialogs;
 pub mod hooks;
+pub mod msgbox;
 pub mod theme;
 pub mod tray;
 
@@ -74,6 +75,9 @@ pub fn set_window_text(hwnd: HWND, text: &str) {
 }
 
 pub fn msg_box(hwnd: HWND, text: &str, caption: &str, flags: MESSAGEBOX_STYLE) -> i32 {
+    if theme::is_dark_mode() && msgbox::supports_flags(flags) {
+        return msgbox::show_message_box(hwnd, text, caption, flags);
+    }
     let wt = to_wide(text);
     let wc = to_wide(caption);
     unsafe { MessageBoxW(hwnd, wt.as_ptr(), wc.as_ptr(), flags) }
