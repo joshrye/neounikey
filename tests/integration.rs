@@ -566,7 +566,6 @@ fn process_state_and_user_pref_validation() {
             key_vk: 0x10, // modifier VK must be cleared
         },
         input_method: -5,
-        macro_path: String::new(),
         ..UserPref::default()
     };
     pref.validate();
@@ -574,7 +573,6 @@ fn process_state_and_user_pref_validation() {
     assert_eq!(pref.switch_hotkey.key_vk, 0);
     assert!(pref.switch_hotkey.ctrl && pref.switch_hotkey.alt);
     assert_eq!(pref.input_method, InputMethodId::Telex as i32);
-    assert!(!pref.macro_path.is_empty());
 }
 
 #[test]

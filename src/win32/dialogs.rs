@@ -116,10 +116,9 @@ const IDC_MC_VAL: usize = 1058;
 const IDC_MC_LIST: usize = 1056;
 const IDC_MC_ADD: usize = 1061;
 const IDC_MC_DEL: usize = 1062;
-const IDC_MC_LOAD: usize = 1086;
-const IDC_MC_DEFAULT: usize = 1087;
+const IDC_MC_LOAD_FILE: usize = 1086;
+const IDC_MC_SAVE_FILE: usize = 1087;
 const IDC_MC_AUTOUP: usize = 1046;
-const IDC_MC_PATH: usize = 1088;
 const IDC_MC_CANCEL: usize = 2;
 
 // KeyMap dialog IDs
@@ -147,7 +146,7 @@ const CONFIG_H_CONTRACTED: i32 = 130;
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
 const MACRO_W: i32 = 512;
-const MACRO_H: i32 = 342;
+const MACRO_H: i32 = 290;
 const KEYMAP_W: i32 = 470;
 const KEYMAP_H: i32 = 430;
 const ABOUT_W: i32 = 410;
@@ -210,7 +209,6 @@ struct UiState {
     hotkey_key_vk: u32,
     orig_hotkey_edit_proc: WNDPROC,
     macro_edit: MacroTable,
-    macro_path: String,
     keymap_edit: Vec<KeyMapEntry>,
 }
 
@@ -232,7 +230,6 @@ fn ui_lock() -> &'static Mutex<UiState> {
             hotkey_key_vk: 0,
             orig_hotkey_edit_proc: None,
             macro_edit: MacroTable::new(),
-            macro_path: default_macro_path().to_string_lossy().into_owned(),
             keymap_edit: Vec::new(),
         })
     })
@@ -1414,9 +1411,8 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
 pub fn show_macro_dialog() {
     let (existing, pref) = {
         let mut ui = ui_lock().lock().unwrap();
-        ui.macro_path = pref_macro_path(&ui.pref);
         let mut mt = MacroTable::new();
-        let _ = mt.load_from_file(Path::new(&ui.macro_path));
+        let _ = mt.load_from_file(&default_macro_path());
         ui.macro_edit = mt;
         (ui.macro_dlg.hwnd, ui.pref.clone())
     };
@@ -1442,31 +1438,22 @@ pub fn show_macro_dialog() {
         cb.add("STATIC", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
         cb.add("STATIC", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
-        cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 300, 22, IDC_MC_VAL);
+        cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 290, 22, IDC_MC_VAL);
 
-        cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 392, 190, IDC_MC_LIST);
+        cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 382, 190, IDC_MC_LIST);
 
-        cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 416, 60, 84, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 416, 94, 84, 26, IDC_MC_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 416, 178, 84, 26, IDC_MC_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 416, 212, 84, 26, IDC_MC_DEL, icons::DELETE);
+        cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
+        cb.add_with_icon("BUTTON", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
+        cb.add_with_icon("BUTTON", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
+        cb.add_with_icon("BUTTON", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
+        cb.add_with_icon("BUTTON", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
+        cb.add_with_icon("BUTTON", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 224, 94, 26, IDC_MC_DEL, icons::DELETE);
 
-        cb.add("BUTTON", "Auto upcase according to case of macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 256, 360, 20, IDC_MC_AUTOUP);
+        cb.add("BUTTON", "Auto upcase according to case of macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 360, 20, IDC_MC_AUTOUP);
         set_chk(hwnd, IDC_MC_AUTOUP, pref.auto_upcase_macro);
-        cb.add("STATIC", &pref_macro_path(&pref), SS_LEFT, 0, 12, 280, 488, 18, IDC_MC_PATH);
-        cb.add_with_icon("BUTTON", "Select file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 304, 120, 26, IDC_MC_LOAD, icons::FOLDER_OPEN);
-        cb.add_with_icon("BUTTON", "Select default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 144, 304, 120, 26, IDC_MC_DEFAULT, icons::REFRESH);
         refresh_macro_list(hwnd);
     }
     finalize_dialog(hwnd, DialogKind::Macro, cb);
-}
-
-fn pref_macro_path(pref: &UserPref) -> String {
-    if pref.macro_path.is_empty() {
-        default_macro_path().to_string_lossy().into_owned()
-    } else {
-        pref.macro_path.clone()
-    }
 }
 
 unsafe fn refresh_macro_list(hwnd: HWND) {
@@ -1525,46 +1512,44 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     }
                     return 0;
                 }
-                IDC_MC_LOAD => {
-                    if let Some(p) = save_file_dialog(hwnd, "Select or create a macro file", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
-                        let mut ui = ui_lock().lock().unwrap();
-                        ui.macro_path = p.clone();
-                        let _ = ui.macro_edit.load_from_file(Path::new(&p));
-                        drop(ui);
-                        unsafe {
-                            set_window_text(get_dlg_item(hwnd, IDC_MC_PATH), &p);
-                            refresh_macro_list(hwnd);
+                IDC_MC_LOAD_FILE => {
+                    if let Some(p) = open_file_dialog(hwnd, "Load macro file", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                        let mut mt = MacroTable::new();
+                        match mt.load_from_file(Path::new(&p)) {
+                            Ok(()) => {
+                                ui_lock().lock().unwrap().macro_edit = mt;
+                                unsafe { refresh_macro_list(hwnd) };
+                            }
+                            Err(e) => {
+                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                            }
                         }
                     }
                     return 0;
                 }
-                IDC_MC_DEFAULT => {
-                    let p = default_macro_path().to_string_lossy().into_owned();
-                    let mut ui = ui_lock().lock().unwrap();
-                    ui.macro_path = p.clone();
-                    let _ = ui.macro_edit.load_from_file(Path::new(&p));
-                    drop(ui);
-                    unsafe {
-                        set_window_text(get_dlg_item(hwnd, IDC_MC_PATH), &p);
-                        refresh_macro_list(hwnd);
+                IDC_MC_SAVE_FILE => {
+                    if let Some(p) = save_file_dialog(hwnd, "Save macro file", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                        let mt = ui_lock().lock().unwrap().macro_edit.clone();
+                        match mt.save_to_file(Path::new(&p)) {
+                            Ok(()) => msg_box(hwnd, &format!("Successfully saved to file {p}"), "Information", MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
+                        };
                     }
                     return 0;
                 }
                 IDC_CLOSE => {
                     let auto_up = unsafe { get_chk(hwnd, IDC_MC_AUTOUP) };
-                    let (path, res) = {
-                        let ui = ui_lock().lock().unwrap();
-                        (ui.macro_path.clone(), ui.macro_edit.save_to_file(Path::new(&ui.macro_path)))
-                    };
-                    if let Err(e) = res {
-                        msg_box(hwnd, &e, "Attention", MB_ICONWARNING);
+                    let mt = ui_lock().lock().unwrap().macro_edit.clone();
+                    let p = default_macro_path();
+                    if let Err(e) = mt.save_to_file(&p) {
+                        msg_box(hwnd, &e, "Error", MB_ICONERROR);
                         return 0;
                     }
                     let mut pref = hooks::get_pref_snapshot();
-                    pref.macro_path = path.clone();
                     pref.auto_upcase_macro = auto_up;
                     hooks::update_pref(&pref);
-                    hooks::reload_macros(&path);
+                    hooks::reload_macros(&p);
+                    sync_pref(&pref);
                     save_to_registry(&pref);
                     unsafe { DestroyWindow(hwnd) };
                     return 0;

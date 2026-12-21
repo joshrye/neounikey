@@ -286,7 +286,6 @@ pub struct UserPref {
     pub auto_upcase_macro: bool,
     pub sound_on_switch: bool,
     pub per_app_mode: bool,
-    pub macro_path: String,
     pub auto_start: bool,
     // Toolkit transient flags
     pub conv_to_upper: bool,
@@ -321,7 +320,6 @@ impl Default for UserPref {
             auto_upcase_macro: true,
             sound_on_switch: true,
             per_app_mode: false,
-            macro_path: default_macro_path().to_string_lossy().into_owned(),
             auto_start: false,
             conv_to_upper: false,
             conv_to_lower: false,
@@ -340,9 +338,6 @@ impl UserPref {
         self.switch_hotkey.validate();
         if InputMethodId::from_i32(self.input_method).is_none() {
             self.input_method = InputMethodId::Telex as i32;
-        }
-        if self.macro_path.is_empty() {
-            self.macro_path = default_macro_path().to_string_lossy().into_owned();
         }
     }
 }
@@ -398,11 +393,6 @@ pub fn load_from_registry() -> UserPref {
     pref.auto_upcase_macro = reg::read_dword(hkey, "AutoUpcaseMacro").map(|v| v != 0).unwrap_or(pref.auto_upcase_macro);
     pref.sound_on_switch = reg::read_dword(hkey, "SoundOnSwitch").map(|v| v != 0).unwrap_or(pref.sound_on_switch);
     pref.per_app_mode = reg::read_dword(hkey, "PerAppMode").map(|v| v != 0).unwrap_or(pref.per_app_mode);
-    if let Some(s) = reg::read_string(hkey, "MacroPath") {
-        if !s.is_empty() {
-            pref.macro_path = s;
-        }
-    }
     reg::close_key(hkey);
     pref.auto_start = is_autostart_enabled();
     pref.validate();
@@ -437,7 +427,6 @@ pub fn save_to_registry(pref: &UserPref) -> bool {
     reg::write_dword(hkey, "AutoUpcaseMacro", u32::from(pref.auto_upcase_macro));
     reg::write_dword(hkey, "SoundOnSwitch", u32::from(pref.sound_on_switch));
     reg::write_dword(hkey, "PerAppMode", u32::from(pref.per_app_mode));
-    reg::write_string(hkey, "MacroPath", &pref.macro_path);
     reg::close_key(hkey);
     set_autostart(pref.auto_start);
     true

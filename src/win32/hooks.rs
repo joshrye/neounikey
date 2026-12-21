@@ -38,7 +38,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::charsets::CharsetId;
 use crate::config::{
-    HotkeyTracker, Modifiers, UserPref, default_keymap_path, default_process_state_path,
+    HotkeyTracker, Modifiers, UserPref, default_keymap_path, default_macro_path,
+    default_process_state_path,
 };
 use crate::engine::{EngineOutput, UkEngine};
 use crate::input_method::{InputMethodId, load_keymap_file};
@@ -264,7 +265,7 @@ pub fn init_engine(hwnd_main: HWND, pref: &UserPref) {
         st.last_app_pid = pid;
         st.last_app_exe = exe;
     }
-    let _ = st.engine.macros.load_from_file(std::path::Path::new(&pref.macro_path));
+    let _ = st.engine.macros.load_from_file(&default_macro_path());
 }
 
 pub fn update_pref(pref: &UserPref) {
@@ -272,9 +273,9 @@ pub fn update_pref(pref: &UserPref) {
     st.apply_pref(pref);
 }
 
-pub fn reload_macros(path: &str) {
+pub fn reload_macros(path: &std::path::Path) {
     let mut st = state_lock().lock().unwrap();
-    let _ = st.engine.macros.load_from_file(std::path::Path::new(path));
+    let _ = st.engine.macros.load_from_file(path);
 }
 
 pub fn reload_user_keymap(path: &std::path::Path) {
