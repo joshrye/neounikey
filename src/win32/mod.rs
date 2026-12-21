@@ -323,14 +323,20 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
     alpha
 }
 
-/// Renders a single icon glyph into a 32-bit premultiplied-alpha ARGB `HBITMAP`.
+/// Renders a single icon glyph into a 32-bit premultiplied-alpha ARGB `HBITMAP`
+/// (for APIs such as `MENUITEMINFOW::hbmpItem` / `GdiAlphaBlend`).
 pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
     let size = size.max(1);
     let alpha = rasterize_glyph_alpha(glyph, size);
-    render_glyph_bitmap_from_alpha(&alpha, size, color)
+    render_glyph_bitmap_from_alpha(&alpha, size, color, true)
 }
 
-fn render_glyph_bitmap_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> HBITMAP {
+fn render_glyph_bitmap_from_alpha(
+    alpha: &[u8],
+    size: i32,
+    color: COLORREF,
+    premultiply: bool,
+) -> HBITMAP {
     let tr = color & 0xFF;
     let tg = (color >> 8) & 0xFF;
     let tb = (color >> 16) & 0xFF;
@@ -376,10 +382,16 @@ fn render_glyph_bitmap_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> H
                 for x in 0..size as usize {
                     let a = alpha[src_row + x] as u32;
                     if a > 0 {
-                        let pr = (tr * a + 127) / 255;
-                        let pg = (tg * a + 127) / 255;
-                        let pb = (tb * a + 127) / 255;
-                        pixels[dst_row + x] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                        let (r, g, b) = if premultiply {
+                            (
+                                (tr * a + 127) / 255,
+                                (tg * a + 127) / 255,
+                                (tb * a + 127) / 255,
+                            )
+                        } else {
+                            (tr, tg, tb)
+                        };
+                        pixels[dst_row + x] = (a << 24) | (r << 16) | (g << 8) | b;
                     }
                 }
             }
@@ -388,11 +400,13 @@ fn render_glyph_bitmap_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> H
     }
 }
 
-/// Renders a single icon glyph into a 32-bit alpha `HICON` (caller must call `DestroyIcon`).
+/// Renders a single icon glyph into a 32-bit straight-alpha `HICON` (caller must call `DestroyIcon`).
 pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
     let size = size.max(1);
     let alpha = rasterize_glyph_alpha(glyph, size);
-    let hbm_color = render_glyph_bitmap_from_alpha(&alpha, size, color);
+    // Win32 icon consumers (`ImageList_ReplaceIcon`, `DrawIconEx`) expect straight (non-premultiplied)
+    // RGB in `hbmColor` and premultiply during blending; premultiplying here double-applies alpha.
+    let hbm_color = render_glyph_bitmap_from_alpha(&alpha, size, color, false);
     if hbm_color.is_null() {
         return ptr::null_mut();
     }
@@ -678,6 +692,113 @@ mod tests {
             let hicon = render_glyph_icon(icons::SETTINGS, size, rgb(0, 0, 0));
             assert!(!hicon.is_null(), "icon failed at size {size}");
             unsafe { DestroyIcon(hicon) };
+        }
+    }
+
+    #[test]
+    fn light_icon_blends_without_double_premultiplication() {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{BITMAP, CreateSolidBrush, FillRect, GdiFlush, GetObjectW};
+
+        let size: i32 = 16;
+        let bg: u8 = 51;
+        let fg: u8 = 240;
+        let alpha = rasterize_glyph_alpha(icons::POWER_BUTTON, size);
+
+        // Premultiplied bitmap (for MIIM_BITMAP / GdiAlphaBlend) must store rgb <= alpha.
+        let hbm_premul = render_glyph_bitmap_from_alpha(&alpha, size, rgb(fg, fg, fg), true);
+        assert!(!hbm_premul.is_null());
+        unsafe {
+            let mut bm: BITMAP = std::mem::zeroed();
+            assert_ne!(
+                GetObjectW(
+                    hbm_premul,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    (&mut bm as *mut BITMAP).cast::<c_void>(),
+                ),
+                0
+            );
+            assert!(!bm.bmBits.is_null());
+            let px = std::slice::from_raw_parts(bm.bmBits as *const u32, (size * size) as usize);
+            assert!(px.iter().any(|&p| {
+                let a = (p >> 24) & 0xFF;
+                let r = (p >> 16) & 0xFF;
+                a > 0 && a < 200 && r < fg as u32 && r <= a
+            }));
+            DeleteObject(hbm_premul);
+        }
+
+        // Icon drawn via DrawIconEx must blend linearly onto a dark background (no double-premultiplication
+        // darkening below bg). ComCtl32 v6 ImageList_Draw uses the same straight-alpha HICON contract;
+        // the unit-test binary has no ComCtl32 v6 manifest so it cannot exercise v6 ImageList_Draw directly.
+        let hicon = render_glyph_icon(icons::POWER_BUTTON, size, rgb(fg, fg, fg));
+        assert!(!hicon.is_null());
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx};
+
+            let screen_dc = GetDC(ptr::null_mut());
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size,
+                    biHeight: size,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [RGBQUAD {
+                    rgbBlue: 0,
+                    rgbGreen: 0,
+                    rgbRed: 0,
+                    rgbReserved: 0,
+                }],
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let dst = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            let old = SelectObject(mem_dc, dst);
+            let br = CreateSolidBrush(rgb(bg, bg, bg));
+            let rc = RECT {
+                left: 0,
+                top: 0,
+                right: size,
+                bottom: size,
+            };
+            FillRect(mem_dc, &rc, br);
+            DeleteObject(br);
+            assert_ne!(DrawIconEx(mem_dc, 0, 0, hicon, size, size, 0, ptr::null_mut(), DI_NORMAL), 0);
+            GdiFlush();
+
+            let pixels = std::slice::from_raw_parts(bits as *const u32, (size * size) as usize);
+            let mut checked_semi = false;
+            for y in 0..size {
+                let dst_row = ((size - 1 - y) * size) as usize;
+                let src_row = (y * size) as usize;
+                for x in 0..size as usize {
+                    let a = alpha[src_row + x] as i32;
+                    let r = ((pixels[dst_row + x] >> 16) & 0xFF) as i32;
+                    let expected = (fg as i32 * a + bg as i32 * (255 - a) + 127) / 255;
+                    assert!(
+                        (r - expected).abs() <= 2,
+                        "pixel ({x},{y}) a={a}: got {r}, expected ~{expected}"
+                    );
+                    if (100..=160).contains(&a) {
+                        checked_semi = true;
+                    }
+                }
+            }
+            assert!(checked_semi, "expected semi-transparent stem pixels");
+
+            SelectObject(mem_dc, old);
+            DeleteObject(dst);
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            DestroyIcon(hicon);
         }
     }
 
