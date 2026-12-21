@@ -19,9 +19,11 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, ICONINFO,
-    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, MESSAGEBOX_STYLE, MessageBoxW,
-    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SetWindowTextW, WM_USER,
+    BringWindowToTop, CreateIconIndirect, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
+    HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IMAGE_ICON, IsWindow, IsWindowVisible,
+    LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, MESSAGEBOX_STYLE, MessageBoxW, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, SetWindowTextW, WM_USER,
 };
 
 pub mod admin;
@@ -73,6 +75,43 @@ pub fn set_window_text(hwnd: HWND, text: &str) {
     let w = to_wide(text);
     unsafe {
         SetWindowTextW(hwnd, w.as_ptr());
+    }
+}
+
+/// Brings a visible top-level window to the foreground.
+///
+/// When Windows denies foreground activation (e.g. after a Task Scheduler launch or
+/// returning from a UAC helper), temporarily promotes the window to topmost and back
+/// to normal so it rises above regular windows without staying pinned on top.
+pub(crate) fn bring_window_to_front(hwnd: HWND) {
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 } {
+        return;
+    }
+    unsafe {
+        if SetForegroundWindow(hwnd) != 0 {
+            BringWindowToTop(hwnd);
+            return;
+        }
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 

@@ -556,6 +556,7 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
         dialog_ctx_mut(&mut ui, kind).theme_mode = mode;
     }
     unsafe { ShowWindow(hwnd, SW_SHOW) };
+    crate::win32::bring_window_to_front(hwnd);
 }
 
 fn apply_dialog_app_icons(hwnd: HWND, kind: DialogKind, dpi: u32) {

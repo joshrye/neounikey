@@ -27,9 +27,11 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, SW_HIDE,
+};
 
-use crate::win32::{from_wide, to_wide};
+use crate::win32::{bring_window_to_front, from_wide, to_wide};
 
 pub const TASK_NAME: &str = r"\NeoUnikey";
 
@@ -73,7 +75,14 @@ pub enum AdminOpResult {
 }
 
 pub fn request_relaunch_via_task() {
+    allow_set_foreground_any();
     RELAUNCH_VIA_TASK.store(true, Ordering::SeqCst);
+}
+
+fn allow_set_foreground_any() {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
 }
 
 pub fn take_relaunch_via_task() -> bool {
@@ -91,6 +100,8 @@ pub fn handle_cli_command() -> Option<i32> {
     if !is_elevated() {
         return Some(2);
     }
+    // Hand UAC-granted foreground rights back to the waiting un-elevated window.
+    allow_set_foreground_any();
     let res = match cmd {
         AdminCommand::Register => register_task(),
         AdminCommand::Delete => delete_task(),
@@ -162,6 +173,8 @@ pub fn try_launch_task_for_current_exe() -> bool {
 
 /// Triggers the `\NeoUnikey` scheduled task via `schtasks.exe /Run`.
 pub fn run_task() -> Result<(), String> {
+    // Pass foreground activation rights to the elevated task instance when allowed.
+    allow_set_foreground_any();
     let out = schtasks_cmd()
         .args(["/Run", "/TN", TASK_NAME])
         .output()
@@ -261,6 +274,7 @@ fn elevate_and_run(owner: HWND, cmd: AdminCommand) -> AdminOpResult {
 
     if unsafe { ShellExecuteExW(&mut sei) } == 0 {
         let err = unsafe { GetLastError() };
+        bring_window_to_front(owner);
         return if err == ERROR_CANCELLED {
             AdminOpResult::Cancelled
         } else {
@@ -268,6 +282,7 @@ fn elevate_and_run(owner: HWND, cmd: AdminCommand) -> AdminOpResult {
         };
     }
     if sei.hProcess.is_null() {
+        bring_window_to_front(owner);
         return AdminOpResult::Failed("Elevated helper did not return a process handle.".into());
     }
 
@@ -276,6 +291,7 @@ fn elevate_and_run(owner: HWND, cmd: AdminCommand) -> AdminOpResult {
     let got_code =
         wait == WAIT_OBJECT_0 && unsafe { GetExitCodeProcess(sei.hProcess, &mut exit_code) } != 0;
     unsafe { CloseHandle(sei.hProcess) };
+    bring_window_to_front(owner);
 
     if !got_code {
         return AdminOpResult::Failed("Timed out waiting for Task Scheduler helper.".into());
