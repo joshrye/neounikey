@@ -143,7 +143,7 @@ const UI_FONT_HEIGHT_96: i32 = 12;
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
-const CONFIG_H_EXPANDED: i32 = 419;
+const CONFIG_H_EXPANDED: i32 = 442;
 const CONFIG_H_CONTRACTED: i32 = 130;
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
@@ -1013,24 +1013,24 @@ pub fn show_config_dialog() {
         cb.add("BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
 
         // Macro group
-        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 117, 0);
+        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 140, 0);
         cb.add("BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
         cb.add("BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
         cb.add_with_icon("BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
 
         // System group
-        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 117, 0);
-        cb.add("BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 270, 216, 18, IDC_SHOW_DLG);
-        cb.add("BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 289, 216, 18, IDC_AUTO_START);
-        cb.add("BUTTON", if vi { "Chạy với quyền admin" } else { "Run as admin" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 308, 216, 18, IDC_RUN_AS_ADMIN);
-        cb.add("BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 327, 216, 18, IDC_PER_APP);
-        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 346, 216, 18, IDC_VIET_GUI);
+        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 140, 0);
+        cb.add("BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
+        cb.add("BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
+        cb.add("BUTTON", if vi { "Chạy với quyền admin" } else { "Run as admin" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
+        cb.add("BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 338, 216, 20, IDC_PER_APP);
+        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 360, 216, 20, IDC_VIET_GUI);
 
         // Bottom row
-        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 379, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 379, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 379, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 385, 134, 20, 0);
+        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 402, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 402, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 402, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 408, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
