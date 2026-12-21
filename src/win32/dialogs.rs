@@ -915,7 +915,7 @@ pub fn show_config_dialog() {
         set_chk(hwnd, IDC_SW_ALT, pref.switch_hotkey.alt);
         set_chk(hwnd, IDC_SW_WIN, pref.switch_hotkey.win);
 
-        cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE, icons::CHROME_CLOSE);
+        cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE, icons::CANCEL);
         cb.add_with_icon("BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 50, 104, 26, IDC_EXIT, icons::POWER_BUTTON);
         cb.add_with_icon("BUTTON", if vi { "Thu nhỏ" } else { "Contract" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, icons::CHEVRON_UP);
 
@@ -1256,7 +1256,7 @@ pub fn show_toolkit_dialog() {
         cb.add("STATIC", "Only plain text and Rich Text Format are supported", SS_LEFT, 0, 78, 250, 320, 18, 0);
 
         cb.add_with_icon("BUTTON", "Convert", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
-        cb.add_with_icon("BUTTON", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CHROME_CLOSE);
+        cb.add_with_icon("BUTTON", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
 
         let file_en = i32::from(!pref.clipboard_convert);
         for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
