@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
-use crate::win32::{WM_APP_TRAY, create_ui_font, icons, render_glyph_bitmap, rgb, to_wide};
+use crate::win32::{WM_APP_TRAY, create_ui_font, icons, render_glyph_bitmap, rgb, theme, to_wide};
 
 pub const TRAY_ICON_ID: u32 = 6847;
 
@@ -218,7 +218,12 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
             if d == 0 { 96 } else { d }
         };
         let icon_size = GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16);
-        let icon_color = GetSysColor(COLOR_MENUTEXT);
+        let dark_menu = theme::prepare_popup_menu_theme();
+        let icon_color = if dark_menu {
+            theme::DARK_TEXT
+        } else {
+            GetSysColor(COLOR_MENUTEXT)
+        };
         let mut bitmaps: Vec<HBITMAP> = Vec::new();
         let add = |m: HMENU, flags: MENU_ITEM_FLAGS, id: usize, label: &str| {
             let w = to_wide(label);
@@ -310,6 +315,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         SetForegroundWindow(hwnd);
         TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, ptr::null());
         PostMessageW(hwnd, WM_NULL, 0, 0);
+        theme::restore_app_theme();
         DestroyMenu(menu);
         for hbm in bitmaps {
             DeleteObject(hbm);

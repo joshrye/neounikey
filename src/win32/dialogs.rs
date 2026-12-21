@@ -12,14 +12,12 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    COLOR_BTNFACE, COLOR_BTNTEXT, DeleteObject, GetSysColor, HBRUSH, HFONT, InvalidateRect,
-};
+use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, DeleteObject, HBRUSH, HFONT, InvalidateRect};
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
     BCM_SETIMAGELIST, BST_CHECKED, BST_UNCHECKED, BUTTON_IMAGELIST, BUTTON_IMAGELIST_ALIGN_CENTER,
-    BUTTON_IMAGELIST_ALIGN_LEFT, HIMAGELIST, ILC_COLOR32, ImageList_Create, ImageList_Destroy,
-    ImageList_ReplaceIcon,
+    BUTTON_IMAGELIST_ALIGN_LEFT, HIMAGELIST, ILC_COLOR32, ILC_MASK, ImageList_Create,
+    ImageList_Destroy, ImageList_ReplaceIcon,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -61,6 +59,7 @@ use crate::tables::KEY_COMMANDS;
 use crate::win32::admin::{self, AdminOpResult};
 use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
+use crate::win32::theme::{self, ThemeMode};
 use crate::win32::{
     create_ui_font, get_window_text, icons, instance, main_window_title, msg_box, open_file_dialog,
     render_glyph_icon, save_file_dialog, set_window_text, to_wide,
@@ -179,6 +178,7 @@ struct DialogCtx {
     hwnd: HWND,
     dpi: u32,
     font: HFONT,
+    theme_mode: ThemeMode,
     ctrls: Vec<CtrlLayout>,
     btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
@@ -190,6 +190,7 @@ impl Default for DialogCtx {
             hwnd: ptr::null_mut(),
             dpi: 96,
             font: ptr::null_mut(),
+            theme_mode: ThemeMode::Light,
             ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
@@ -373,8 +374,8 @@ fn create_dialog_window(
     client_h: i32,
 ) -> (HWND, u32, HFONT) {
     let dpi = system_dpi();
-    let full_style = style | WS_VISIBLE;
-    let (w, h) = window_size_for_client(full_style, 0, client_w, client_h, dpi);
+    // Created hidden so dark-mode styling and DPI sizing apply before the first paint.
+    let (w, h) = window_size_for_client(style, 0, client_w, client_h, dpi);
     let (x, y) = center_window(w, h, dpi);
     let cls = to_wide(cls_name);
     let title = to_wide(title);
@@ -383,7 +384,7 @@ fn create_dialog_window(
             0,
             cls.as_ptr(),
             title.as_ptr(),
-            full_style,
+            style,
             x,
             y,
             w,
@@ -404,11 +405,11 @@ fn create_dialog_window(
 
 unsafe fn set_button_icon(btn: HWND, glyph: char, dpi: u32, centered: bool) -> HIMAGELIST {
     let size = scale_px(16, dpi).max(12);
-    let hicon = render_glyph_icon(glyph, size, unsafe { GetSysColor(COLOR_BTNTEXT) });
+    let hicon = render_glyph_icon(glyph, size, theme::button_icon_color());
     if hicon.is_null() {
         return 0;
     }
-    let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32, 1, 0) };
+    let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 1, 0) };
     if himl == 0 {
         unsafe { DestroyIcon(hicon) };
         return 0;
@@ -514,6 +515,87 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
     let actual_dpi = window_dpi(hwnd);
     if actual_dpi != dpi {
         apply_dpi_to_dialog(hwnd, kind, actual_dpi, None);
+    }
+    let mode = theme::apply_dialog_theme(hwnd);
+    {
+        let mut ui = ui_lock().lock().unwrap();
+        dialog_ctx_mut(&mut ui, kind).theme_mode = mode;
+    }
+    unsafe { ShowWindow(hwnd, SW_SHOW) };
+}
+
+fn rebuild_dialog_icons(kind: DialogKind) {
+    let (dpi, btn_icons) = {
+        let ui = ui_lock().lock().unwrap();
+        let ctx = match kind {
+            DialogKind::Config => &ui.config,
+            DialogKind::Toolkit => &ui.toolkit,
+            DialogKind::Macro => &ui.macro_dlg,
+            DialogKind::KeyMap => &ui.keymap,
+            DialogKind::About => &ui.about,
+        };
+        (ctx.dpi, ctx.btn_icons.clone())
+    };
+    let mut new_lists = Vec::with_capacity(btn_icons.len());
+    for (btn, glyph, centered) in btn_icons {
+        if unsafe { IsWindow(btn) != 0 } {
+            let himl = unsafe { set_button_icon(btn, glyph, dpi, centered) };
+            if himl != 0 {
+                new_lists.push((btn, himl));
+            }
+        }
+    }
+    let old_lists = {
+        let mut ui = ui_lock().lock().unwrap();
+        let ctx = dialog_ctx_mut(&mut ui, kind);
+        std::mem::replace(&mut ctx.icon_lists, new_lists)
+    };
+    unsafe {
+        for (_, himl) in old_lists {
+            if himl != 0 {
+                ImageList_Destroy(himl);
+            }
+        }
+    }
+}
+
+fn refresh_dialog_theme(hwnd: HWND, kind: DialogKind) {
+    let cur = theme::current_mode();
+    let changed = {
+        let ui = ui_lock().lock().unwrap();
+        let ctx = match kind {
+            DialogKind::Config => &ui.config,
+            DialogKind::Toolkit => &ui.toolkit,
+            DialogKind::Macro => &ui.macro_dlg,
+            DialogKind::KeyMap => &ui.keymap,
+            DialogKind::About => &ui.about,
+        };
+        ctx.theme_mode != cur
+    };
+    if !changed {
+        return;
+    }
+    rebuild_dialog_icons(kind);
+    let applied = theme::apply_dialog_theme(hwnd);
+    let mut ui = ui_lock().lock().unwrap();
+    dialog_ctx_mut(&mut ui, kind).theme_mode = applied;
+}
+
+pub fn refresh_all_dialog_themes() {
+    let hwnds = {
+        let ui = ui_lock().lock().unwrap();
+        [
+            (ui.config.hwnd, DialogKind::Config),
+            (ui.toolkit.hwnd, DialogKind::Toolkit),
+            (ui.macro_dlg.hwnd, DialogKind::Macro),
+            (ui.keymap.hwnd, DialogKind::KeyMap),
+            (ui.about.hwnd, DialogKind::About),
+        ]
+    };
+    for (h, kind) in hwnds {
+        if !h.is_null() && unsafe { IsWindow(h) != 0 } {
+            refresh_dialog_theme(h, kind);
+        }
     }
 }
 
@@ -1063,6 +1145,14 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
 }
 
 unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::Config);
+        return 0;
+    }
     match msg {
         WM_COMMAND => {
             let id = wp & 0xFFFF;
@@ -1330,6 +1420,14 @@ pub fn show_toolkit_dialog() {
 }
 
 unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::Toolkit);
+        return 0;
+    }
     match msg {
         WM_COMMAND => {
             let id = wp & 0xFFFF;
@@ -1532,6 +1630,14 @@ unsafe fn refresh_macro_list(hwnd: HWND) {
 }
 
 unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::Macro);
+        return 0;
+    }
     match msg {
         WM_COMMAND => {
             let id = wp & 0xFFFF;
@@ -1723,6 +1829,14 @@ unsafe fn refresh_keymap_list(hwnd: HWND) {
 }
 
 unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::KeyMap);
+        return 0;
+    }
     match msg {
         WM_COMMAND => {
             let id = wp & 0xFFFF;
@@ -1918,6 +2032,14 @@ pub fn show_about_dialog() {
 }
 
 unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::About);
+        return 0;
+    }
     match msg {
         WM_COMMAND if (wp & 0xFFFF) == IDC_CLOSE => {
             unsafe { DestroyWindow(hwnd) };

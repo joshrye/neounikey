@@ -27,6 +27,7 @@ mod app {
     use neounikey::win32::clipboard::convert_clipboard;
     use neounikey::win32::dialogs;
     use neounikey::win32::hooks;
+    use neounikey::win32::theme;
     use neounikey::win32::tray;
     use neounikey::win32::{
         WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
@@ -148,6 +149,10 @@ mod app {
             main_state().lock().unwrap().tray_exists = false;
             refresh_tray(hooks::is_vietnamese_mode());
             return 0;
+        }
+        if theme::is_theme_change_msg(msg, wp, lp) {
+            theme::refresh_system_theme();
+            dialogs::refresh_all_dialog_themes();
         }
         match msg {
             WM_CREATE => {
@@ -282,6 +287,7 @@ mod app {
             dwICC: 0x0000_FFFF,
         };
         unsafe { InitCommonControlsEx(&icc) };
+        theme::init_app_theme();
 
         let cls = to_wide("UniKey MainWnd");
         let existing = unsafe { FindWindowW(cls.as_ptr(), ptr::null()) };

@@ -26,6 +26,7 @@ pub mod admin;
 pub mod clipboard;
 pub mod dialogs;
 pub mod hooks;
+pub mod theme;
 pub mod tray;
 
 // Custom application window messages
@@ -107,10 +108,10 @@ pub mod icons {
     pub const INFO: char = '\u{E946}';
 }
 
-/// Returns `true` when running on Windows 11 (NT 10.0 build 22000 or newer).
-pub fn is_windows_11() -> bool {
-    static IS_WIN11: OnceLock<bool> = OnceLock::new();
-    *IS_WIN11.get_or_init(|| {
+/// Returns the Windows NT build number (e.g. 22000+ for Windows 11), or `0` on failure.
+pub fn windows_build_number() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
         #[repr(C)]
         struct OsVersionInfoW {
             dw_os_version_info_size: u32,
@@ -124,19 +125,26 @@ pub fn is_windows_11() -> bool {
         unsafe {
             let ntdll = GetModuleHandleW(to_wide("ntdll.dll").as_ptr());
             if ntdll.is_null() {
-                return false;
+                return 0;
             }
             let Some(proc) = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr().cast::<u8>()) else {
-                return false;
+                return 0;
             };
             let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
             let mut info: OsVersionInfoW = std::mem::zeroed();
             info.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
-            rtl_get_version(&mut info) == 0
-                && (info.dw_major_version > 10
-                    || (info.dw_major_version == 10 && info.dw_build_number >= 22000))
+            if rtl_get_version(&mut info) == 0 && info.dw_major_version >= 10 {
+                info.dw_build_number
+            } else {
+                0
+            }
         }
     })
+}
+
+/// Returns `true` when running on Windows 11 (NT 10.0 build 22000 or newer).
+pub fn is_windows_11() -> bool {
+    windows_build_number() >= 22000
 }
 
 fn font_exists(face: &str) -> bool {
@@ -319,6 +327,10 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
 pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
     let size = size.max(1);
     let alpha = rasterize_glyph_alpha(glyph, size);
+    render_glyph_bitmap_from_alpha(&alpha, size, color)
+}
+
+fn render_glyph_bitmap_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> HBITMAP {
     let tr = color & 0xFF;
     let tg = (color >> 8) & 0xFF;
     let tb = (color >> 16) & 0xFF;
@@ -379,12 +391,21 @@ pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
 /// Renders a single icon glyph into a 32-bit alpha `HICON` (caller must call `DestroyIcon`).
 pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
     let size = size.max(1);
-    let hbm_color = render_glyph_bitmap(glyph, size, color);
+    let alpha = rasterize_glyph_alpha(glyph, size);
+    let hbm_color = render_glyph_bitmap_from_alpha(&alpha, size, color);
     if hbm_color.is_null() {
         return ptr::null_mut();
     }
     let row_bytes = (((size + 15) / 16) * 2) as usize;
-    let mask_bits = vec![0u8; row_bytes * size as usize];
+    let mut mask_bits = vec![0u8; row_bytes * size as usize];
+    // 1-bpp AND mask is top-down MSB-first; 1 = transparent, 0 = opaque.
+    for y in 0..size {
+        for x in 0..size {
+            if alpha[(y * size + x) as usize] == 0 {
+                mask_bits[y as usize * row_bytes + (x as usize / 8)] |= 0x80 >> (x & 7);
+            }
+        }
+    }
     unsafe {
         let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast::<c_void>());
         let ii = ICONINFO {
@@ -473,7 +494,7 @@ pub mod reg {
     use std::ptr;
 
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, REG_VALUE_TYPE,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW,
     };
@@ -529,6 +550,28 @@ pub mod reg {
             )
         };
         if st == 0 { Some(from_wide(&buf)) } else { None }
+    }
+
+    pub fn read_dword(hkey: HKEY, name: &str) -> Option<u32> {
+        let wn = to_wide(name);
+        let mut ty: REG_VALUE_TYPE = 0;
+        let mut val = 0u32;
+        let mut cb = std::mem::size_of::<u32>() as u32;
+        let st = unsafe {
+            RegQueryValueExW(
+                hkey,
+                wn.as_ptr(),
+                ptr::null(),
+                &mut ty,
+                (&mut val as *mut u32).cast::<u8>(),
+                &mut cb,
+            )
+        };
+        if st == 0 && ty == REG_DWORD && cb == std::mem::size_of::<u32>() as u32 {
+            Some(val)
+        } else {
+            None
+        }
     }
 
     pub fn write_string(hkey: HKEY, name: &str, val: &str) {
