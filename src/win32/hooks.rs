@@ -68,7 +68,6 @@ struct HookState {
 
     hooks_active: bool,
     is_injecting: bool,
-    shift_released_extern: bool,
     left_shift_was_down: bool,
     right_shift_was_down: bool,
 
@@ -77,10 +76,6 @@ struct HookState {
     ctrl_tap_pending: bool,
     shift_tap_pending: bool,
     fn_swallow_up: bool,
-
-    // Shift+F1..F4/F5/F6/F9 guard
-    ctrl_was_pressed: bool,
-    shift_was_pressed: bool,
 
     // Active foreground window context
     cached_fg: HWND,
@@ -125,15 +120,12 @@ impl HookState {
             exe_cache: HashMap::new(),
             hooks_active: true,
             is_injecting: false,
-            shift_released_extern: false,
             left_shift_was_down: false,
             right_shift_was_down: false,
             hotkey_tracker: HotkeyTracker::new(),
             ctrl_tap_pending: false,
             shift_tap_pending: false,
             fn_swallow_up: false,
-            ctrl_was_pressed: false,
-            shift_was_pressed: false,
             cached_fg: ptr::null_mut(),
             cached_focus: ptr::null_mut(),
             fg_tid: 0,
