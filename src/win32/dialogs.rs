@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
     BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CBN_SELCHANGE, CBS_DROPDOWNLIST, CallWindowProcW, CreateWindowExW, DLGC_WANTALLKEYS,
-    DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL, ES_CENTER, ES_MULTILINE, ES_READONLY,
+    DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL, ES_CENTER,
     GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HMENU, IDC_ARROW,
     IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
     LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW, IDYES,
@@ -152,7 +152,7 @@ const MACRO_H: i32 = 290;
 const KEYMAP_W: i32 = 470;
 const KEYMAP_H: i32 = 430;
 const ABOUT_W: i32 = 410;
-const ABOUT_H: i32 = 258;
+const ABOUT_H: i32 = 240;
 
 #[derive(Clone, Copy)]
 enum DialogKind {
@@ -2030,21 +2030,14 @@ pub fn show_about_dialog() {
     }
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
-        cb.add("STATIC", "NeoUnikey - Vietnamese Input Method (Rust)", SS_LEFT, 0, 18, 16, 370, 20, 0);
-        cb.add("STATIC", "Original Author: Pham Kim Long, CTU Prague (UniKey 4.6 RC2 Build 230919)", SS_LEFT, 0, 18, 38, 380, 18, 0);
-        cb.add("STATIC", "Website: https://www.unikey.org", SS_LEFT, 0, 18, 58, 320, 18, 0);
-        cb.add(
-            "EDIT",
-            "NeoUnikey is a clean-room Rust rewrite of UniKeyNT 4.6 RC2 (Build 230919).\r\n\r\nSupports:\r\n- Telex, Simple Telex, VNI, VIQR, Microsoft VI, User-defined\r\n- 17 output character sets & Toolkit text/RTF/clipboard converter\r\n- Spell checking, auto-restore, modern/classic tone placement\r\n- Macro expansion with auto-upcase\r\n- Per-application On/Off mode",
-            ES_MULTILINE as WINDOW_STYLE | ES_READONLY as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP,
-            WS_EX_CLIENTEDGE,
-            18,
-            88,
-            370,
-            120,
-            0,
-        );
-        cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 162, 218, 86, 26, IDC_CLOSE, icons::CHECK_MARK);
+        cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, 18, 18, 374, 20, 0);
+        cb.add("STATIC", "Bộ gõ tiếng Việt cho Windows", SS_LEFT, 0, 18, 38, 374, 20, 0);
+        cb.add("STATIC", "Viết lại từ UniKey 4.6 RC2.", SS_LEFT, 0, 18, 70, 374, 20, 0);
+        cb.add("STATIC", "Dự án độc lập, không liên kết với UniKey.", SS_LEFT, 0, 18, 90, 374, 20, 0);
+        cb.add("STATIC", "© 2026 Josh Matthew", SS_LEFT, 0, 18, 122, 374, 20, 0);
+        cb.add("STATIC", "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE.", SS_LEFT, 0, 18, 142, 374, 20, 0);
+        cb.add("STATIC", "Xin cảm ơn Phạm Kim Long, tác giả của UniKey.", SS_LEFT, 0, 18, 162, 374, 20, 0);
+        cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 162, 198, 86, 26, IDC_CLOSE, icons::CHECK_MARK);
     }
     finalize_dialog(hwnd, DialogKind::About, cb);
 }
