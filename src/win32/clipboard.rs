@@ -2,9 +2,19 @@
 
 use std::ptr;
 
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows_sys::Win32::System::Ole::{CF_TEXT, CF_UNICODETEXT};
+
 use crate::charsets::{CharsetId, ConvertOptions, convert_bytes};
 use crate::rtf::convert_rtf;
-use crate::win32::*;
+use crate::win32::to_wide;
 
 /// Puts both `CF_UNICODETEXT` and fallback `CF_TEXT` onto the clipboard.
 pub fn set_clipboard_unicode(owner: HWND, utf16: &[u16]) -> bool {
@@ -51,8 +61,8 @@ unsafe fn write_unicode_and_ansi(utf16: &[u16]) -> bool {
         }
     }
     unsafe {
-        SetClipboardData(CF_UNICODETEXT, h_uni);
-        SetClipboardData(CF_TEXT, h_ansi);
+        SetClipboardData(u32::from(CF_UNICODETEXT), h_uni);
+        SetClipboardData(u32::from(CF_TEXT), h_ansi);
     }
     true
 }
@@ -102,15 +112,15 @@ pub fn convert_clipboard(
         // Read plain text (prefer CF_UNICODETEXT for Unicode inputs, else CF_TEXT)
         let prefer_uni = matches!(in_cs, CharsetId::Unicode | CharsetId::UnicodeComp);
         let plain_bytes: Option<Vec<u8>> = if prefer_uni
-            && unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0
+            && unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0
         {
-            let h = unsafe { GetClipboardData(CF_UNICODETEXT) };
+            let h = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
             read_hglobal_nul_u16_as_le(h)
-        } else if unsafe { IsClipboardFormatAvailable(CF_TEXT) } != 0 {
-            let h = unsafe { GetClipboardData(CF_TEXT) };
+        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_TEXT)) } != 0 {
+            let h = unsafe { GetClipboardData(u32::from(CF_TEXT)) };
             read_hglobal_nul_bytes(h)
-        } else if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0 {
-            let h = unsafe { GetClipboardData(CF_UNICODETEXT) };
+        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
+            let h = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) };
             read_hglobal_nul_u16_as_le(h)
         } else {
             None
@@ -119,13 +129,14 @@ pub fn convert_clipboard(
         let Some(src_bytes) = plain_bytes else {
             return Err("Cannot read clipboard".to_string());
         };
-        let eff_in = if prefer_uni && unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } != 0 {
-            in_cs
-        } else if unsafe { IsClipboardFormatAvailable(CF_TEXT) } != 0 {
-            in_cs
-        } else {
-            CharsetId::Unicode
-        };
+        let eff_in =
+            if prefer_uni && unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
+                in_cs
+            } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_TEXT)) } != 0 {
+                in_cs
+            } else {
+                CharsetId::Unicode
+            };
 
         let conv_plain = convert_bytes(eff_in, out_cs, &src_bytes, opts);
         unsafe { EmptyClipboard() };
@@ -153,7 +164,7 @@ pub fn convert_clipboard(
                     GlobalUnlock(h_ansi);
                 }
             }
-            unsafe { SetClipboardData(CF_TEXT, h_ansi) };
+            unsafe { SetClipboardData(u32::from(CF_TEXT), h_ansi) };
         }
 
         if let Some(rtf_out) = converted_rtf {

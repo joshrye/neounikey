@@ -7,6 +7,19 @@ mod app {
     use std::ptr;
     use std::sync::{Mutex, OnceLock};
 
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyIcon,
+        DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, HICON, MB_ICONWARNING, MSG,
+        PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+        SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOWNORMAL, TranslateMessage,
+        WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+        WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+    };
+
     use neounikey::charsets::{CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS};
     use neounikey::config::{load_from_registry, save_to_registry};
     use neounikey::input_method::InputMethodId;
@@ -14,14 +27,17 @@ mod app {
     use neounikey::win32::dialogs;
     use neounikey::win32::hooks;
     use neounikey::win32::tray;
-    use neounikey::win32::*;
+    use neounikey::win32::{
+        WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
+        WM_APP_SWITCH_NOTIFY, WM_APP_TRAY, instance, msg_box, to_wide,
+    };
 
     struct MainState {
         hwnd: HWND,
         icon_vie: HICON,
         icon_eng: HICON,
         tray_exists: bool,
-        wm_taskbar_created: UINT,
+        wm_taskbar_created: u32,
     }
 
     unsafe impl Send for MainState {}
@@ -122,7 +138,7 @@ mod app {
 
     unsafe extern "system" fn main_wnd_proc(
         hwnd: HWND,
-        msg: UINT,
+        msg: u32,
         wp: WPARAM,
         lp: LPARAM,
     ) -> LRESULT {
@@ -140,7 +156,7 @@ mod app {
                 return 0;
             }
             WM_APP_TRAY => {
-                let mouse_msg = (lp & 0xFFFF) as UINT;
+                let mouse_msg = (lp & 0xFFFF) as u32;
                 match mouse_msg {
                     WM_LBUTTONDOWN => {
                         let new_mode = hooks::toggle_vietnamese_mode();
@@ -257,7 +273,7 @@ mod app {
 
     pub fn run() {
         let icc = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as DWORD,
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: 0x0000_FFFF,
         };
         unsafe { InitCommonControlsEx(&icc) };
@@ -280,7 +296,7 @@ mod app {
         }
 
         let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as UINT,
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
             lpfnWndProc: Some(main_wnd_proc),
             cbClsExtra: 0,
@@ -309,7 +325,7 @@ mod app {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance(),
-                ptr::null_mut(),
+                ptr::null(),
             )
         };
         if hwnd.is_null() {

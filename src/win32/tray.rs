@@ -1,13 +1,32 @@
 //! System tray icon rendering, context menu, and balloon notifications.
 
+use std::ffi::c_void;
 use std::ptr;
+
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
+    CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
+    DrawTextW, FillRect, GetDC, RGBQUAD, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
+};
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, HMENU,
+    ICONINFO, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    PostMessageW, SetForegroundWindow, SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+};
 
 use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
-use crate::win32::*;
+use crate::win32::{WM_APP_TRAY, create_ui_font, rgb, to_wide};
 
-pub const TRAY_ICON_ID: UINT = 6847;
+pub const TRAY_ICON_ID: u32 = 6847;
 
 // Menu command IDs matching UniKeyNT resource MENU 104
 pub const IDM_CONFIG: usize = 40002;
@@ -60,7 +79,7 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
         let mem_dc = CreateCompatibleDC(screen_dc);
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as DWORD,
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: size,
                 biHeight: -size, // top-down
                 biPlanes: 1,
@@ -72,9 +91,14 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
                 biClrUsed: 0,
                 biClrImportant: 0,
             },
-            bmiColors: [0],
+            bmiColors: [RGBQUAD {
+                rgbBlue: 0,
+                rgbGreen: 0,
+                rgbRed: 0,
+                rgbReserved: 0,
+            }],
         };
-        let mut bits: LPVOID = ptr::null_mut();
+        let mut bits: *mut c_void = ptr::null_mut();
         let hbm_color = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
         let old_bm = SelectObject(mem_dc, hbm_color);
 
@@ -90,7 +114,7 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
 
         let font = create_ui_font(-22, true);
         let old_font = SelectObject(mem_dc, font);
-        SetBkMode(mem_dc, TRANSPARENT);
+        SetBkMode(mem_dc, TRANSPARENT as i32);
         SetTextColor(mem_dc, rgb(255, 255, 255));
         let w = to_wide(letter);
         DrawTextW(mem_dc, w.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -114,7 +138,7 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
         }
 
         let mask_bits = vec![0u8; ((size * size) / 8) as usize];
-        let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as LPCVOID);
+        let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast::<c_void>());
 
         SelectObject(mem_dc, old_bm);
         DeleteDC(mem_dc);
@@ -134,10 +158,16 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
     }
 }
 
-pub fn update_tray_icon(hwnd: HWND, icon: HICON, vietnamese: bool, exists: bool) {
-    let mut nid = NOTIFYICONDATAW::default();
+fn new_notify_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = TRAY_ICON_ID;
+    nid
+}
+
+pub fn update_tray_icon(hwnd: HWND, icon: HICON, vietnamese: bool, exists: bool) {
+    let mut nid = new_notify_icon_data(hwnd);
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_APP_TRAY;
     nid.hIcon = icon;
@@ -155,18 +185,14 @@ pub fn update_tray_icon(hwnd: HWND, icon: HICON, vietnamese: bool, exists: bool)
 }
 
 pub fn remove_tray_icon(hwnd: HWND) {
-    let mut nid = NOTIFYICONDATAW::default();
-    nid.hWnd = hwnd;
-    nid.uID = TRAY_ICON_ID;
+    let nid = new_notify_icon_data(hwnd);
     unsafe {
         Shell_NotifyIconW(NIM_DELETE, &nid);
     }
 }
 
 pub fn show_balloon(hwnd: HWND, title: &str, body: &str, silent: bool) {
-    let mut nid = NOTIFYICONDATAW::default();
-    nid.hWnd = hwnd;
-    nid.uID = TRAY_ICON_ID;
+    let mut nid = new_notify_icon_data(hwnd);
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO | if silent { NIIF_NOSOUND } else { 0 };
     let wt = to_wide(title);
@@ -185,7 +211,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         if menu.is_null() {
             return;
         }
-        let add = |m: HMENU, flags: UINT, id: usize, label: &str| {
+        let add = |m: HMENU, flags: MENU_ITEM_FLAGS, id: usize, label: &str| {
             let w = to_wide(label);
             AppendMenuW(m, flags, id, w.as_ptr());
         };
@@ -245,7 +271,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(menu, MF_STRING, IDM_CONFIG, if vi { "Bảng điều khiển...[CS+F5]" } else { "Configuration...[CS+F5]" });
         add(menu, MF_STRING, IDM_EXIT, if vi { "Kết thúc" } else { "Exit" });
-        SetMenuDefaultItem(menu, IDM_CONFIG as UINT, 0);
+        SetMenuDefaultItem(menu, IDM_CONFIG as u32, 0);
 
         let mut pt = POINT::default();
         GetCursorPos(&mut pt);

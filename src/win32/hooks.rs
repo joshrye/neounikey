@@ -3,10 +3,38 @@
 //! Mirrors UniKeyNT's hook engine (`0x14001E080..0x1400209C0`, `0x140024960`).
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameA,
+};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::Input::Ime::{
+    ImmAssociateContext, ImmCreateContext, ImmGetContext, ImmReleaseContext,
+    ImmSetCompositionStringW, ImmSetOpenStatus, SCS_SETSTR,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MapVirtualKeyA, SendInput, ToAsciiEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_F1,
+    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F9, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MENU, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_RWIN, VK_SHIFT, VK_V,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, GetClassNameA,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageExtraInfo, GetMessageW,
+    GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MB_ICONERROR, MSG,
+    PostMessageW, PostThreadMessageW, SetWindowsHookExA, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_IME_COMPOSITION,
+    WM_LBUTTONDOWN, WM_QUIT,
+};
 
 use crate::charsets::CharsetId;
 use crate::config::{
@@ -17,10 +45,12 @@ use crate::input_method::{InputMethodId, load_keymap_file};
 use crate::process_state::ProcessStateStore;
 use crate::tables::AUTOCOMPLETE_QUIRK_APPS;
 use crate::win32::clipboard::set_clipboard_unicode;
-use crate::win32::*;
+use crate::win32::{
+    WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
+    WM_APP_SWITCH_NOTIFY, msg_box,
+};
 
 const MAX_QUEUED_KEYS: usize = 128;
-const VK_NUMLOCK: i32 = 0x90;
 
 #[derive(Clone, Copy)]
 struct QueuedKey {
@@ -71,11 +101,11 @@ struct HookState {
     key_queue: VecDeque<QueuedKey>,
 
     // Cached scan codes
-    scan_back: WORD,
-    scan_lshift: WORD,
-    scan_rshift: WORD,
-    scan_ctrl: WORD,
-    scan_shift: WORD,
+    scan_back: u16,
+    scan_lshift: u16,
+    scan_rshift: u16,
+    scan_ctrl: u16,
+    scan_shift: u16,
 }
 
 // HWND is only accessed through Win32 APIs and guarded by Mutex.
@@ -122,11 +152,11 @@ impl HookState {
             scan_shift: 0,
         };
         unsafe {
-            st.scan_back = MapVirtualKeyA(VK_BACK as UINT, 0) as WORD;
-            st.scan_lshift = MapVirtualKeyA(VK_LSHIFT as UINT, 0) as WORD;
-            st.scan_rshift = MapVirtualKeyA(VK_RSHIFT as UINT, 0) as WORD;
-            st.scan_ctrl = MapVirtualKeyA(VK_CONTROL as UINT, 0) as WORD;
-            st.scan_shift = MapVirtualKeyA(VK_SHIFT as UINT, 0) as WORD;
+            st.scan_back = MapVirtualKeyA(u32::from(VK_BACK), MAPVK_VK_TO_VSC) as u16;
+            st.scan_lshift = MapVirtualKeyA(u32::from(VK_LSHIFT), MAPVK_VK_TO_VSC) as u16;
+            st.scan_rshift = MapVirtualKeyA(u32::from(VK_RSHIFT), MAPVK_VK_TO_VSC) as u16;
+            st.scan_ctrl = MapVirtualKeyA(u32::from(VK_CONTROL), MAPVK_VK_TO_VSC) as u16;
+            st.scan_shift = MapVirtualKeyA(u32::from(VK_SHIFT), MAPVK_VK_TO_VSC) as u16;
         }
         st.apply_pref(&UserPref::default());
         st
@@ -311,7 +341,7 @@ pub fn start_hooks() -> JoinHandle<()> {
             Some(win_event_proc),
             0,
             0,
-            WINEVENT_OUTOFCONTEXT,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         KBD_HOOK.store(kbd as usize, Ordering::Release);
         MOUSE_HOOK.store(mouse as usize, Ordering::Release);
@@ -368,7 +398,7 @@ fn query_exe_basename_upper(pid: u32) -> Option<String> {
             return None;
         }
         let mut buf = [0u8; 512];
-        let mut sz = buf.len() as DWORD;
+        let mut sz = buf.len() as u32;
         let ok = QueryFullProcessImageNameA(h, 0, buf.as_mut_ptr(), &mut sz);
         CloseHandle(h);
         if ok == 0 || sz == 0 {
@@ -442,7 +472,7 @@ fn resolve_exe_for_pid(pid: u32) -> String {
 
 fn resolve_foreground_app() -> Option<(u32, String)> {
     let fg = unsafe { GetForegroundWindow() };
-    let mut pid: DWORD = 0;
+    let mut pid = 0u32;
     if fg.is_null() || unsafe { GetWindowThreadProcessId(fg, &mut pid) } == 0 || pid == 0 {
         return None;
     }
@@ -465,7 +495,7 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_active = ptr::null_mut();
             return;
         }
-        let mut pid: DWORD = 0;
+        let mut pid = 0u32;
         let tid = GetWindowThreadProcessId(fg, &mut pid);
         if tid == 0 {
             st.cached_fg = fg;
@@ -477,7 +507,8 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_is_gdk = false;
             return;
         }
-        let mut gui = GUITHREADINFO::default();
+        let mut gui: GUITHREADINFO = std::mem::zeroed();
+        gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let has_gui = GetGUIThreadInfo(tid, &mut gui) != 0;
         let focus = if has_gui { gui.hwndFocus } else { fg };
         if fg == st.cached_fg && focus == st.cached_focus && tid == st.fg_tid {
@@ -492,7 +523,7 @@ fn refresh_foreground(st: &mut HookState) {
         st.fg_is_gdk = false;
 
         if has_gui {
-            let mut fpid: DWORD = 0;
+            let mut fpid = 0u32;
             if !focus.is_null() && GetWindowThreadProcessId(focus, &mut fpid) != 0 && fpid != 0 {
                 if let Some(&(_, cached_quirk)) = st.exe_cache.get(&fpid) {
                     st.fg_is_autocomplete = cached_quirk;
@@ -539,9 +570,9 @@ struct KeyModifiersSnapshot {
     ev_mods: Modifiers,
 }
 
-fn read_key_modifiers(vk: i32, is_up: bool) -> KeyModifiersSnapshot {
+fn read_key_modifiers(vk: VIRTUAL_KEY, is_up: bool) -> KeyModifiersSnapshot {
     unsafe {
-        let down = |k: i32| (GetAsyncKeyState(k) as u16 & 0x8000) != 0;
+        let down = |k: VIRTUAL_KEY| (GetAsyncKeyState(i32::from(k)) as u16 & 0x8000) != 0;
         let lctrl_raw = down(VK_LCONTROL);
         let rctrl_raw = down(VK_RCONTROL);
         let lshift_raw = down(VK_LSHIFT);
@@ -550,8 +581,8 @@ fn read_key_modifiers(vk: i32, is_up: bool) -> KeyModifiersSnapshot {
         let ralt_raw = down(VK_RMENU);
         let lwin_raw = down(VK_LWIN);
         let rwin_raw = down(VK_RWIN);
-        let caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-        let numlock = (GetKeyState(VK_NUMLOCK) & 1) != 0;
+        let caps = (GetKeyState(i32::from(VK_CAPITAL)) & 1) != 0;
+        let numlock = (GetKeyState(i32::from(VK_NUMLOCK)) & 1) != 0;
 
         let mut ks = [0u8; 256];
         if lshift_raw {
@@ -643,7 +674,7 @@ enum InjectAction {
     None,
     SendUnicode {
         backspaces: usize,
-        scan_back: WORD,
+        scan_back: u16,
         autocomplete_quirk: bool,
         utf16: Vec<u16>,
         use_clipboard: bool,
@@ -653,7 +684,7 @@ enum InjectAction {
     },
     SendRaw {
         backspaces: usize,
-        scan_back: WORD,
+        scan_back: u16,
         autocomplete_quirk: bool,
         bytes: Vec<u8>,
     },
@@ -692,10 +723,16 @@ fn build_inject_action(st: &HookState, out: &EngineOutput) -> InjectAction {
 }
 
 #[inline]
-fn push_vk_input(inputs: &mut Vec<INPUT>, vk: WORD, scan: WORD, flags: DWORD, extra: ULONG_PTR) {
+fn push_vk_input(
+    inputs: &mut Vec<INPUT>,
+    vk: VIRTUAL_KEY,
+    scan: u16,
+    flags: KEYBD_EVENT_FLAGS,
+    extra: usize,
+) {
     inputs.push(INPUT {
         r#type: INPUT_KEYBOARD,
-        u: INPUT_UNION {
+        Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: scan,
@@ -708,7 +745,7 @@ fn push_vk_input(inputs: &mut Vec<INPUT>, vk: WORD, scan: WORD, flags: DWORD, ex
 }
 
 #[inline]
-fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: ULONG_PTR) {
+fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: usize) {
     for &w in chars {
         push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE, extra);
         push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, extra);
@@ -716,12 +753,12 @@ fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: ULONG_PTR)
 }
 
 #[inline]
-fn push_backspace_inputs(inputs: &mut Vec<INPUT>, scan_back: WORD, count: usize, extra: ULONG_PTR) {
+fn push_backspace_inputs(inputs: &mut Vec<INPUT>, scan_back: u16, count: usize, extra: usize) {
     for _ in 0..count {
-        push_vk_input(inputs, VK_BACK as WORD, scan_back, KEYEVENTF_SCANCODE, extra);
+        push_vk_input(inputs, VK_BACK, scan_back, KEYEVENTF_SCANCODE, extra);
         push_vk_input(
             inputs,
-            VK_BACK as WORD,
+            VK_BACK,
             scan_back,
             KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP,
             extra,
@@ -733,7 +770,7 @@ unsafe fn flush_inputs(inputs: &[INPUT]) {
     if !inputs.is_empty() {
         unsafe {
             SendInput(
-                inputs.len() as UINT,
+                inputs.len() as u32,
                 inputs.as_ptr(),
                 std::mem::size_of::<INPUT>() as i32,
             );
@@ -771,7 +808,14 @@ unsafe fn send_ime_ping(hwnd_focus: HWND) {
         if !himc.is_null() {
             let comp = [b'a', b'b', 0];
             ImmSetOpenStatus(himc, 1);
-            ImmSetCompositionStringW(himc, 9, comp.as_ptr() as LPCVOID, 2, ptr::null(), 0);
+            ImmSetCompositionStringW(
+                himc,
+                SCS_SETSTR,
+                comp.as_ptr().cast::<c_void>(),
+                2,
+                ptr::null(),
+                0,
+            );
             ImmReleaseContext(hwnd_focus, himc);
             PostMessageW(ptr::null_mut(), WM_IME_COMPOSITION, 0, 2048);
         }
@@ -780,15 +824,15 @@ unsafe fn send_ime_ping(hwnd_focus: HWND) {
 
 fn send_batched_replace(
     backspaces: usize,
-    scan_back: WORD,
+    scan_back: u16,
     autocomplete_quirk: bool,
     utf16: &[u16],
     release_lshift: bool,
     release_rshift: bool,
-    scan_lshift: WORD,
-    scan_rshift: WORD,
+    scan_lshift: u16,
+    scan_rshift: u16,
 ) {
-    let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
+    let extra = unsafe { GetMessageExtraInfo() as usize };
     let extra_bs = usize::from(backspaces > 0 && autocomplete_quirk);
     let shift_events = usize::from(release_lshift) * 2 + usize::from(release_rshift) * 2;
     let total = shift_events + extra_bs * 2 + (backspaces + extra_bs) * 2 + utf16.len() * 2;
@@ -797,10 +841,10 @@ fn send_batched_replace(
     }
     let mut inputs = Vec::with_capacity(total);
     if release_lshift {
-        push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, KEYEVENTF_KEYUP, extra);
+        push_vk_input(&mut inputs, VK_LSHIFT, scan_lshift, KEYEVENTF_KEYUP, extra);
     }
     if release_rshift {
-        push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, KEYEVENTF_KEYUP, extra);
+        push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, KEYEVENTF_KEYUP, extra);
     }
     if backspaces > 0 {
         if autocomplete_quirk {
@@ -810,10 +854,10 @@ fn send_batched_replace(
     }
     push_unicode_inputs(&mut inputs, utf16, extra);
     if release_lshift {
-        push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, 0, extra);
+        push_vk_input(&mut inputs, VK_LSHIFT, scan_lshift, 0, extra);
     }
     if release_rshift {
-        push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, 0, extra);
+        push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
     }
     unsafe { flush_inputs(&inputs) };
 }
@@ -867,15 +911,15 @@ fn execute_injection(action: InjectAction) {
             let rel_l = backspaces > 0 && lshift_down;
             let rel_r = backspaces > 0 && rshift_down;
             if use_clipboard {
-                let extra = unsafe { GetMessageExtraInfo() as ULONG_PTR };
+                let extra = unsafe { GetMessageExtraInfo() as usize };
                 if backspaces > 0 || rel_l || rel_r {
                     let extra_bs = usize::from(backspaces > 0 && autocomplete_quirk);
                     let mut pre = Vec::with_capacity(2 + extra_bs * 2 + (backspaces + extra_bs) * 2);
                     if rel_l {
-                        push_vk_input(&mut pre, VK_LSHIFT as WORD, scan_lshift, KEYEVENTF_KEYUP, extra);
+                        push_vk_input(&mut pre, VK_LSHIFT, scan_lshift, KEYEVENTF_KEYUP, extra);
                     }
                     if rel_r {
-                        push_vk_input(&mut pre, VK_RSHIFT as WORD, scan_rshift, KEYEVENTF_KEYUP, extra);
+                        push_vk_input(&mut pre, VK_RSHIFT, scan_rshift, KEYEVENTF_KEYUP, extra);
                     }
                     if backspaces > 0 {
                         if autocomplete_quirk {
@@ -892,15 +936,15 @@ fn execute_injection(action: InjectAction) {
                 let _pause_guard = HooksPauseGuard;
                 set_clipboard_unicode(hwnd_main, &utf16);
                 let mut inputs = Vec::with_capacity(6);
-                push_vk_input(&mut inputs, VK_LCONTROL as WORD, 0, 0, extra);
-                push_vk_input(&mut inputs, VK_V as WORD, 0, 0, extra);
-                push_vk_input(&mut inputs, VK_V as WORD, 0, KEYEVENTF_KEYUP, extra);
-                push_vk_input(&mut inputs, VK_LCONTROL as WORD, 0, KEYEVENTF_KEYUP, extra);
+                push_vk_input(&mut inputs, VK_LCONTROL, 0, 0, extra);
+                push_vk_input(&mut inputs, VK_V, 0, 0, extra);
+                push_vk_input(&mut inputs, VK_V, 0, KEYEVENTF_KEYUP, extra);
+                push_vk_input(&mut inputs, VK_LCONTROL, 0, KEYEVENTF_KEYUP, extra);
                 if rel_l {
-                    push_vk_input(&mut inputs, VK_LSHIFT as WORD, scan_lshift, 0, extra);
+                    push_vk_input(&mut inputs, VK_LSHIFT, scan_lshift, 0, extra);
                 }
                 if rel_r {
-                    push_vk_input(&mut inputs, VK_RSHIFT as WORD, scan_rshift, 0, extra);
+                    push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
                 }
                 unsafe { flush_inputs(&inputs) };
             } else {
@@ -994,7 +1038,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
     let kb = unsafe { *(l_param as *const KBDLLHOOKSTRUCT) };
-    let vk = kb.vkCode as i32;
+    let vk = kb.vkCode as VIRTUAL_KEY;
     let is_up = (kb.flags & LLKHF_UP) != 0;
     let is_injected = (kb.flags & LLKHF_INJECTED) != 0;
 
@@ -1014,7 +1058,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         mods.ks,
     );
 
-    let mut post_msg: Option<(HWND, UINT, WPARAM)> = None;
+    let mut post_msg: Option<(HWND, u32, WPARAM)> = None;
     let mut inject = InjectAction::None;
     let mut swallow = false;
     let mut pending_per_app_toggle: Option<bool> = None;
@@ -1033,7 +1077,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
 
         // 1. Configurable E/V switch hotkey tracking
         let hk = st.pref.switch_hotkey;
-        let hk_act = st.hotkey_tracker.on_key(hk, vk, is_up, mods.ev_mods);
+        let hk_act = st.hotkey_tracker.on_key(hk, i32::from(vk), is_up, mods.ev_mods);
         if hk_act.swallow {
             swallow = true;
         }
@@ -1135,9 +1179,9 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                 }
             } else {
                 let dwhkl = unsafe { GetKeyboardLayout(st.fg_tid) };
-                let mut ch_word: WORD = 0;
+                let mut ch_word = 0u16;
                 let res = unsafe {
-                    ToAsciiEx(vk as UINT, kb.scanCode, ks.as_ptr(), &mut ch_word, 0, dwhkl)
+                    ToAsciiEx(u32::from(vk), kb.scanCode, ks.as_ptr(), &mut ch_word, 0, dwhkl)
                 };
                 let ch_byte = (ch_word & 0xFF) as u8;
 
@@ -1211,15 +1255,15 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
 
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
-    _event: DWORD,
+    _event: u32,
     _hwnd: HWND,
-    _id_obj: LONG,
-    _id_child: LONG,
-    _thread: DWORD,
-    _time: DWORD,
+    _id_obj: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
 ) {
     let fg = unsafe { GetForegroundWindow() };
-    let mut pid: DWORD = 0;
+    let mut pid = 0u32;
     if !fg.is_null() {
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
     }
