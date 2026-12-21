@@ -173,6 +173,7 @@ pub fn convert_clipboard(
         };
         PlainHandles::Ansi(h)
     };
+    // RTF is best-effort: drop it on allocation failure so plain-text conversion still succeeds.
     let rtf_handle = converted_rtf.and_then(|rtf_out| {
         alloc_clipboard_buf(rtf_out.len(), 1, |dst| {
             dst.copy_from_slice(&rtf_out);

@@ -99,7 +99,7 @@ struct HookState {
 }
 
 // SAFETY: HWND values are opaque process-wide window handles, not dereferenced pointers;
-// thread-affine Win32 calls still execute on their owning thread.
+// callers must make thread-affine Win32 calls from their owning thread.
 unsafe impl Send for HookState {}
 
 impl HookState {

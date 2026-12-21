@@ -46,7 +46,7 @@ mod app {
     }
 
     // SAFETY: Win32 HWND/HICON values are opaque process-wide handles, not dereferenced pointers;
-    // thread-affine Win32 calls still execute on the owning UI thread.
+    // callers must make thread-affine Win32 calls from the owning UI thread.
     unsafe impl Send for MainState {}
 
     fn main_state() -> &'static Mutex<MainState> {

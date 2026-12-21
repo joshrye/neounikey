@@ -186,7 +186,7 @@ struct CtrlLayout {
 }
 
 // SAFETY: Win32 HWND values are opaque process-wide handles, not dereferenced pointers;
-// thread-affine Win32 calls still execute on the owning UI thread.
+// callers must make thread-affine Win32 calls from the owning UI thread.
 unsafe impl Send for CtrlLayout {}
 
 struct DialogCtx {
@@ -222,7 +222,7 @@ impl Default for DialogCtx {
 }
 
 // SAFETY: Win32 HWND/HFONT/HICON/HIMAGELIST values are opaque process-wide handles, not
-// dereferenced pointers; thread-affine Win32 calls still execute on the owning UI thread.
+// dereferenced pointers; callers must make thread-affine Win32 calls from the owning UI thread.
 unsafe impl Send for DialogCtx {}
 
 struct UiState {
@@ -240,7 +240,7 @@ struct UiState {
 }
 
 // SAFETY: All Win32 handles in UiState are opaque process-wide identifiers, not dereferenced
-// pointers; thread-affine Win32 calls still execute on the owning UI thread.
+// pointers; callers must make thread-affine Win32 calls from the owning UI thread.
 unsafe impl Send for UiState {}
 
 fn ui_lock() -> &'static Mutex<UiState> {
