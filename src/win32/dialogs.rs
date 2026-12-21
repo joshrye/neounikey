@@ -208,7 +208,6 @@ struct UiState {
     keymap: DialogCtx,
     about: DialogCtx,
     pref: UserPref,
-    expanded: bool,
     tk_swap_to_composite: bool,
     hotkey_key_vk: u32,
     orig_hotkey_edit_proc: WNDPROC,
@@ -229,7 +228,6 @@ fn ui_lock() -> &'static Mutex<UiState> {
             keymap: DialogCtx::default(),
             about: DialogCtx::default(),
             pref: UserPref::default(),
-            expanded: true,
             tk_swap_to_composite: false,
             hotkey_key_vk: 0,
             orig_hotkey_edit_proc: None,
@@ -253,7 +251,7 @@ fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
     match kind {
         DialogKind::Config => (
             CONFIG_W,
-            if ui.expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
+            if ui.pref.dialog_expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
         ),
         DialogKind::Toolkit => (TOOLKIT_W, TOOLKIT_H),
         DialogKind::Macro => (MACRO_W, MACRO_H),
@@ -488,9 +486,6 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
     let font = cb.font;
     let (old_font, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
-        if matches!(kind, DialogKind::Config) {
-            ui.expanded = true;
-        }
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
@@ -923,12 +918,13 @@ pub fn show_config_dialog() {
         }
         return;
     }
+    let expanded = pref.dialog_expanded;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyConfigDlg",
         main_window_title(admin::is_elevated()),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CONFIG_W,
-        CONFIG_H_EXPANDED,
+        if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
     );
     if hwnd.is_null() {
         return;
@@ -999,7 +995,8 @@ pub fn show_config_dialog() {
 
         cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE, icons::CANCEL);
         cb.add_with_icon("BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 50, 104, 26, IDC_EXIT, icons::POWER_BUTTON);
-        cb.add_with_icon("BUTTON", if vi { "Thu nhỏ" } else { "Contract" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, icons::CHEVRON_UP);
+        let (expand_label, expand_icon) = expand_button_state(expanded, vi);
+        cb.add_with_icon("BUTTON", expand_label, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, expand_icon);
 
         // Advanced options group
         cb.add("BUTTON", if vi { "Tùy chọn nâng cao" } else { "Advanced options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 116, 0);
@@ -1144,6 +1141,14 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     ui.pref = pref;
 }
 
+fn expand_button_state(expanded: bool, vi: bool) -> (&'static str, char) {
+    if expanded {
+        (if vi { "Thu nhỏ" } else { "Contract" }, icons::CHEVRON_UP)
+    } else {
+        (if vi { "Mở rộng" } else { "Expand" }, icons::CHEVRON_DOWN)
+    }
+}
+
 unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
         return res;
@@ -1175,35 +1180,26 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 IDC_EXPAND => {
                     let (expanded, vi) = {
                         let mut ui = ui_lock().lock().unwrap();
-                        ui.expanded = !ui.expanded;
-                        (ui.expanded, ui.pref.viet_gui)
+                        ui.pref.dialog_expanded = !ui.pref.dialog_expanded;
+                        (ui.pref.dialog_expanded, ui.pref.viet_gui)
                     };
+                    let mut pref = hooks::get_pref_snapshot();
+                    pref.dialog_expanded = expanded;
+                    hooks::update_pref(&pref);
+                    save_config(&pref);
                     let dpi = window_dpi(hwnd);
                     let client_h = if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED };
+                    let (expand_label, expand_icon) = expand_button_state(expanded, vi);
                     let expand_btn = unsafe {
                         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as WINDOW_STYLE;
                         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as WINDOW_EX_STYLE;
                         let (win_w, win_h) = window_size_for_client(style, ex_style, CONFIG_W, client_h, dpi);
                         SetWindowPos(hwnd, ptr::null_mut(), 0, 0, win_w, win_h, SWP_NOMOVE | SWP_NOZORDER);
                         let btn = get_dlg_item(hwnd, IDC_EXPAND);
-                        set_window_text(
-                            btn,
-                            if expanded {
-                                if vi { "Thu nhỏ" } else { "Contract" }
-                            } else if vi {
-                                "Mở rộng"
-                            } else {
-                                "Expand"
-                            },
-                        );
+                        set_window_text(btn, expand_label);
                         btn
                     };
-                    update_button_icon(
-                        DialogKind::Config,
-                        expand_btn,
-                        if expanded { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN },
-                        dpi,
-                    );
+                    update_button_icon(DialogKind::Config, expand_btn, expand_icon, dpi);
                     return 0;
                 }
                 IDC_CODETABLE | IDC_INPUTMETHOD if notif == CBN_SELCHANGE => {

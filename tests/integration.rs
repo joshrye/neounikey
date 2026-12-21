@@ -611,6 +611,7 @@ fn config_ini_roundtrip_and_parsing() {
         per_app_mode: true,
         auto_start: true,
         run_as_admin: true,
+        dialog_expanded: true,
         // Toolkit transient flags must not be persisted
         conv_to_upper: true,
         conv_to_lower: true,
@@ -642,6 +643,7 @@ fn config_ini_roundtrip_and_parsing() {
 
     // Overwriting existing file replaces cleanly via atomic rename
     let def = UserPref::default();
+    assert!(!def.dialog_expanded);
     save_config_to_file(&tmp, &def).expect("overwrite config.ini");
     assert_eq!(load_config_from_file(&tmp).expect("reload default"), def);
     let _ = std::fs::remove_file(&tmp);
@@ -651,6 +653,7 @@ fn config_ini_roundtrip_and_parsing() {
                # hash comment\n\
                [Other]\n\
                ShowDlg = 0\n\
+               DialogExpanded = 1\n\
                CodeTable = 99\n\
                [neounikey]\n\
                vietnamese = false\n\
@@ -665,6 +668,7 @@ fn config_ini_roundtrip_and_parsing() {
                malformed line without equals\n";
     let parsed = UserPref::from_ini(raw);
     assert!(parsed.show_dlg); // [Other] ignored, keeps default
+    assert!(!parsed.dialog_expanded); // [Other] ignored, defaults to contracted
     assert!(!parsed.vietnamese);
     assert!(parsed.modern_style);
     assert!(parsed.per_app_mode);

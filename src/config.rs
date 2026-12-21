@@ -289,6 +289,7 @@ pub struct UserPref {
     pub per_app_mode: bool,
     pub auto_start: bool,
     pub run_as_admin: bool,
+    pub dialog_expanded: bool,
     // Toolkit transient flags
     pub conv_to_upper: bool,
     pub conv_to_lower: bool,
@@ -324,6 +325,7 @@ impl Default for UserPref {
             per_app_mode: false,
             auto_start: false,
             run_as_admin: false,
+            dialog_expanded: false,
             conv_to_upper: false,
             conv_to_lower: false,
             conv_remove_tone: false,
@@ -371,7 +373,8 @@ impl UserPref {
              SoundOnSwitch={}\r\n\
              PerAppMode={}\r\n\
              RunAsAdmin={}\r\n\
-             AutoStart={}\r\n",
+             AutoStart={}\r\n\
+             DialogExpanded={}\r\n",
             b(self.show_dlg),
             b(self.vietnamese),
             self.code_table,
@@ -396,6 +399,7 @@ impl UserPref {
             b(self.per_app_mode),
             b(self.run_as_admin),
             b(self.auto_start),
+            b(self.dialog_expanded),
         )
     }
 
@@ -540,6 +544,11 @@ impl UserPref {
                 "autostart" => {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.auto_start = v;
+                    }
+                }
+                "dialogexpanded" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.dialog_expanded = v;
                     }
                 }
                 _ => {}
