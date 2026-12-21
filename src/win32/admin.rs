@@ -80,7 +80,8 @@ pub enum AdminLaunchOutcome {
     Continue,
     /// Elevated instance was started via Task Scheduler; caller should exit.
     LaunchedTask,
-    /// First-time task setup was cancelled or failed; caller should persist `run_as_admin = false`.
+    /// Task setup was cancelled or failed, or the task points to a different executable;
+    /// caller should persist `run_as_admin = false`.
     FallbackToStandard { error: Option<String> },
 }
 
@@ -173,7 +174,8 @@ pub fn disable_admin_task(owner: HWND) -> AdminOpResult {
 /// Ensures the `\NeoUnikey` scheduled task exists (registering it via UAC if missing)
 /// and attempts to hand off an un-elevated startup to the elevated task instance.
 ///
-/// Skips relaunch when the task is readable and points to a different executable path.
+/// Persists standard mode (`run_as_admin = false`) without relaunching when the task is
+/// readable and points to a different executable path.
 pub fn try_launch_task_for_current_exe() -> AdminLaunchOutcome {
     if launched_from_task() || is_elevated() {
         return AdminLaunchOutcome::Continue;
@@ -200,7 +202,8 @@ pub fn try_launch_task_for_current_exe() -> AdminLaunchOutcome {
             AdminOpResult::Cancelled => AdminLaunchOutcome::FallbackToStandard { error: None },
             AdminOpResult::Failed(e) => AdminLaunchOutcome::FallbackToStandard { error: Some(e) },
         },
-        TaskState::DifferentExe | TaskState::Unknown => AdminLaunchOutcome::Continue,
+        TaskState::DifferentExe => AdminLaunchOutcome::FallbackToStandard { error: None },
+        TaskState::Unknown => AdminLaunchOutcome::Continue,
     }
 }
 
