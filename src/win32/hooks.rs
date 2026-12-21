@@ -3,7 +3,6 @@
 //! Mirrors UniKeyNT's hook engine (`0x14001E080..0x1400209C0`, `0x140024960`).
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -15,10 +14,6 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameA,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows_sys::Win32::UI::Input::Ime::{
-    ImmAssociateContext, ImmCreateContext, ImmGetContext, ImmReleaseContext,
-    ImmSetCompositionStringW, ImmSetOpenStatus, SCS_SETSTR,
-};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
@@ -32,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetGUIThreadInfo, GetMessageExtraInfo, GetMessageW,
     GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MB_ICONERROR, MSG,
     PostMessageW, PostThreadMessageW, SetWindowsHookExA, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_IME_COMPOSITION,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WM_LBUTTONDOWN, WM_QUIT,
 };
 
@@ -82,7 +77,6 @@ struct HookState {
     cached_fg: HWND,
     cached_focus: HWND,
     fg_tid: u32,
-    fg_focus: HWND,
     fg_active: HWND,
     fg_is_autocomplete: bool,
     fg_is_gdk: bool,
@@ -131,7 +125,6 @@ impl HookState {
             cached_fg: ptr::null_mut(),
             cached_focus: ptr::null_mut(),
             fg_tid: 0,
-            fg_focus: ptr::null_mut(),
             fg_active: ptr::null_mut(),
             fg_is_autocomplete: false,
             fg_is_gdk: false,
@@ -488,7 +481,6 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
             st.fg_tid = 0;
-            st.fg_focus = ptr::null_mut();
             st.fg_active = ptr::null_mut();
             return;
         }
@@ -498,7 +490,6 @@ fn refresh_foreground(st: &mut HookState) {
             st.cached_fg = fg;
             st.cached_focus = ptr::null_mut();
             st.fg_tid = 0;
-            st.fg_focus = fg;
             st.fg_active = fg;
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
@@ -514,7 +505,6 @@ fn refresh_foreground(st: &mut HookState) {
         st.cached_fg = fg;
         st.cached_focus = focus;
         st.fg_tid = tid;
-        st.fg_focus = focus;
         st.fg_active = if has_gui { gui.hwndActive } else { fg };
         st.fg_is_autocomplete = false;
         st.fg_is_gdk = false;
@@ -675,9 +665,7 @@ enum InjectAction {
         autocomplete_quirk: bool,
         utf16: Vec<u16>,
         use_clipboard: bool,
-        use_ime: bool,
         hwnd_main: HWND,
-        hwnd_focus: HWND,
     },
     SendRaw {
         backspaces: usize,
@@ -712,9 +700,7 @@ fn build_inject_action(st: &HookState, out: &EngineOutput) -> InjectAction {
             autocomplete_quirk: st.fg_is_autocomplete,
             utf16,
             use_clipboard: st.pref.use_unicode_clipboard || st.fg_is_gdk,
-            use_ime: st.pref.use_ime,
             hwnd_main: st.hwnd_main,
-            hwnd_focus: st.fg_focus,
         }
     }
 }
@@ -790,33 +776,6 @@ impl Drop for HooksPauseGuard {
     fn drop(&mut self) {
         let mut st = state_lock().lock().unwrap();
         st.hooks_active = true;
-    }
-}
-
-unsafe fn send_ime_ping(hwnd_focus: HWND) {
-    unsafe {
-        let mut himc = ImmGetContext(hwnd_focus);
-        if himc.is_null() {
-            himc = ImmCreateContext();
-            if !himc.is_null() {
-                ImmAssociateContext(hwnd_focus, himc);
-            }
-        }
-        if !himc.is_null() {
-            // Preserves legacy UniKeyNT ping payload: single UTF-16 code unit U+6261 (LE bytes `b"ab"`), byte length 2.
-            let comp: [u16; 2] = [u16::from_le_bytes([b'a', b'b']), 0];
-            ImmSetOpenStatus(himc, 1);
-            ImmSetCompositionStringW(
-                himc,
-                SCS_SETSTR,
-                comp.as_ptr().cast::<c_void>(),
-                2,
-                ptr::null(),
-                0,
-            );
-            ImmReleaseContext(hwnd_focus, himc);
-            PostMessageW(ptr::null_mut(), WM_IME_COMPOSITION, 0, 2048);
-        }
     }
 }
 
@@ -902,9 +861,7 @@ fn execute_injection(action: InjectAction) {
             autocomplete_quirk,
             utf16,
             use_clipboard,
-            use_ime,
             hwnd_main,
-            hwnd_focus,
         } => {
             let rel_l = backspaces > 0 && lshift_down;
             let rel_r = backspaces > 0 && rshift_down;
@@ -946,9 +903,6 @@ fn execute_injection(action: InjectAction) {
                 }
                 flush_inputs(&inputs);
             } else {
-                if use_ime {
-                    unsafe { send_ime_ping(hwnd_focus) };
-                }
                 send_batched_replace(
                     backspaces,
                     scan_back,

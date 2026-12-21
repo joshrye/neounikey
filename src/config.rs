@@ -279,7 +279,6 @@ pub struct UserPref {
     pub macro_enabled: bool,
     pub use_unicode_clipboard: bool,
     pub always_macro: bool,
-    pub use_ime: bool,
     pub spell_check_enabled: bool,
     pub auto_non_vn_restore: bool,
     pub auto_update: bool,
@@ -315,7 +314,6 @@ impl Default for UserPref {
             macro_enabled: false,
             use_unicode_clipboard: false,
             always_macro: false,
-            use_ime: false,
             spell_check_enabled: true,
             auto_non_vn_restore: true,
             auto_update: true,
@@ -364,7 +362,6 @@ impl UserPref {
              MacroEnabled={}\r\n\
              UseUnicodeClipboard={}\r\n\
              AlwaysMacro={}\r\n\
-             UseIME={}\r\n\
              SpellCheckEnabled={}\r\n\
              AutoNonVnRestore={}\r\n\
              AutoUpdate={}\r\n\
@@ -389,7 +386,6 @@ impl UserPref {
             b(self.macro_enabled),
             b(self.use_unicode_clipboard),
             b(self.always_macro),
-            b(self.use_ime),
             b(self.spell_check_enabled),
             b(self.auto_non_vn_restore),
             b(self.auto_update),
@@ -494,11 +490,6 @@ impl UserPref {
                 "alwaysmacro" => {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.always_macro = v;
-                    }
-                }
-                "useime" => {
-                    if let Some(v) = parse_ini_bool(val) {
-                        pref.use_ime = v;
                     }
                 }
                 "spellcheckenabled" => {

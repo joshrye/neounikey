@@ -601,7 +601,6 @@ fn config_ini_roundtrip_and_parsing() {
         macro_enabled: true,
         use_unicode_clipboard: true,
         always_macro: true,
-        use_ime: true,
         spell_check_enabled: false,
         auto_non_vn_restore: false,
         auto_update: false,
