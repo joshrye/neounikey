@@ -289,12 +289,12 @@ mod app {
         unsafe { InitCommonControlsEx(&icc) };
         theme::init_app_theme();
 
-        let cls = to_wide("UniKey MainWnd");
+        let cls = to_wide("NeoUnikey MainWnd");
         let existing = unsafe { FindWindowW(cls.as_ptr(), ptr::null()) };
         if !existing.is_null() {
             msg_box(
                 ptr::null_mut(),
-                "A previous instance of UniKey is already running. Look for UniKey icon at the bottom right of the screen.",
+                "A previous instance of NeoUnikey is already running. Look for NeoUnikey icon at the bottom right of the screen.",
                 "Warning",
                 MB_ICONWARNING,
             );
