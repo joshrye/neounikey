@@ -1,8 +1,9 @@
 //! Administrator elevation and Task Scheduler management for "Run as admin".
 //!
-//! Creates/updates/deletes a root Task Scheduler task (`\NeoUnikey`) configured with
-//! `RunLevel=HighestAvailable` and `LogonType=InteractiveToken`, using `%SystemRoot%\System32\schtasks.exe`
-//! with a UTF-16LE XML definition. Changing the task while un-elevated prompts UAC once via
+//! Creates/updates/deletes an on-demand root Task Scheduler task (`\NeoUnikey`) with
+//! `RunLevel=HighestAvailable` and `LogonType=InteractiveToken` (no logon trigger; startup is
+//! always handled by `HKCU\...\Run`), using `%SystemRoot%\System32\schtasks.exe` with a UTF-16LE
+//! XML definition. Changing the task while un-elevated prompts UAC once via
 //! `ShellExecuteExW("runas")` to invoke a hidden helper instance of this executable.
 
 use std::fs::OpenOptions;
@@ -33,7 +34,6 @@ use crate::win32::{from_wide, to_wide};
 pub const TASK_NAME: &str = r"\NeoUnikey";
 
 const ARG_REGISTER: &str = "--admin-register";
-const ARG_REGISTER_AUTOSTART: &str = "--admin-register-autostart";
 const ARG_DELETE: &str = "--admin-delete";
 const ARG_FROM_TASK: &str = "--from-task";
 
@@ -42,7 +42,6 @@ static RELAUNCH_VIA_TASK: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminCommand {
     Register,
-    RegisterAutostart,
     Delete,
 }
 
@@ -50,7 +49,6 @@ impl AdminCommand {
     fn as_arg(self) -> &'static str {
         match self {
             Self::Register => ARG_REGISTER,
-            Self::RegisterAutostart => ARG_REGISTER_AUTOSTART,
             Self::Delete => ARG_DELETE,
         }
     }
@@ -61,7 +59,6 @@ impl AdminCommand {
         }
         match args[0].as_str() {
             ARG_REGISTER => Some(Self::Register),
-            ARG_REGISTER_AUTOSTART => Some(Self::RegisterAutostart),
             ARG_DELETE => Some(Self::Delete),
             _ => None,
         }
@@ -95,8 +92,7 @@ pub fn handle_cli_command() -> Option<i32> {
         return Some(2);
     }
     let res = match cmd {
-        AdminCommand::Register => register_task(false),
-        AdminCommand::RegisterAutostart => register_task(true),
+        AdminCommand::Register => register_task(),
         AdminCommand::Delete => delete_task(),
     };
     Some(if res.is_ok() { 0 } else { 1 })
@@ -123,20 +119,15 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Enables or updates the `\NeoUnikey` scheduled task, prompting UAC if not currently elevated.
-pub fn enable_admin_task(owner: HWND, auto_start: bool) -> AdminOpResult {
+/// Enables or updates the on-demand `\NeoUnikey` scheduled task, prompting UAC if not currently elevated.
+pub fn enable_admin_task(owner: HWND) -> AdminOpResult {
     if is_elevated() {
-        return match register_task(auto_start) {
+        return match register_task() {
             Ok(()) => AdminOpResult::Ok,
             Err(e) => AdminOpResult::Failed(e),
         };
     }
-    let cmd = if auto_start {
-        AdminCommand::RegisterAutostart
-    } else {
-        AdminCommand::Register
-    };
-    elevate_and_run(owner, cmd)
+    elevate_and_run(owner, AdminCommand::Register)
 }
 
 /// Deletes the `\NeoUnikey` scheduled task, prompting UAC if not currently elevated.
@@ -182,7 +173,7 @@ pub fn run_task() -> Result<(), String> {
     }
 }
 
-fn register_task(auto_start: bool) -> Result<(), String> {
+fn register_task() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Failed to resolve exe path: {e}"))?;
     let exe_str = exe.to_string_lossy();
     let work_dir = exe
@@ -190,7 +181,7 @@ fn register_task(auto_start: bool) -> Result<(), String> {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| ".".to_string());
     let sid = current_user_sid()?;
-    let xml = build_task_xml(&sid, &exe_str, &work_dir, auto_start);
+    let xml = build_task_xml(&sid, &exe_str, &work_dir);
     let xml_bytes = encode_utf16le_with_bom(&xml);
     let tmp = TempXmlFile::create(&xml_bytes)?;
 
@@ -432,24 +423,17 @@ fn xml_unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn build_task_xml(user_sid: &str, exe_path: &str, working_dir: &str, auto_start: bool) -> String {
+fn build_task_xml(user_sid: &str, exe_path: &str, working_dir: &str) -> String {
     let sid_esc = xml_escape(user_sid);
     let exe_esc = xml_escape(exe_path);
     let dir_esc = xml_escape(working_dir);
-    let triggers = if auto_start {
-        format!(
-            "  <Triggers>\r\n    <LogonTrigger>\r\n      <Enabled>true</Enabled>\r\n      <UserId>{sid_esc}</UserId>\r\n    </LogonTrigger>\r\n  </Triggers>\r\n"
-        )
-    } else {
-        "  <Triggers />\r\n".to_string()
-    };
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
   <RegistrationInfo>\r\n\
     <Description>Run NeoUnikey with administrator privileges</Description>\r\n\
   </RegistrationInfo>\r\n\
-{triggers}\
+  <Triggers />\r\n\
   <Principals>\r\n\
     <Principal id=\"Author\">\r\n\
       <UserId>{sid_esc}</UserId>\r\n\
@@ -545,12 +529,12 @@ mod tests {
             Some(AdminCommand::Register)
         );
         assert_eq!(
-            AdminCommand::from_args(&[ARG_REGISTER_AUTOSTART.into()]),
-            Some(AdminCommand::RegisterAutostart)
-        );
-        assert_eq!(
             AdminCommand::from_args(&[ARG_DELETE.into()]),
             Some(AdminCommand::Delete)
+        );
+        assert_eq!(
+            AdminCommand::from_args(&["--admin-register-autostart".into()]),
+            None
         );
         assert_eq!(AdminCommand::from_args(&[ARG_FROM_TASK.into()]), None);
         assert_eq!(
@@ -561,34 +545,32 @@ mod tests {
     }
 
     #[test]
-    fn task_xml_escapes_unicode_paths_and_toggles_logon_trigger() {
+    fn task_xml_escapes_unicode_paths_and_has_no_logon_trigger() {
         let exe = r"C:\Apps\A&B <Test>\Tiếng Việt\neounikey.exe";
         let dir = r"C:\Apps\A&B <Test>\Tiếng Việt";
         let sid = "S-1-5-21-1000-2000-3000-1001";
 
-        let xml_no_auto = build_task_xml(sid, exe, dir, false);
-        assert!(xml_no_auto.contains("<Triggers />"));
-        assert!(!xml_no_auto.contains("<LogonTrigger>"));
-        assert!(xml_no_auto.contains("<RunLevel>HighestAvailable</RunLevel>"));
-        assert!(xml_no_auto.contains("<LogonType>InteractiveToken</LogonType>"));
-        assert!(xml_no_auto.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
-        assert!(xml_no_auto.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
-        assert!(xml_no_auto.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
-        assert!(xml_no_auto.contains("<Priority>4</Priority>"));
-        assert!(xml_no_auto.contains("<Arguments>--from-task</Arguments>"));
-        assert!(xml_no_auto.contains(r"A&amp;B &lt;Test&gt;\Tiếng Việt\neounikey.exe"));
+        let xml = build_task_xml(sid, exe, dir);
+        assert!(xml.contains("<Triggers />"));
+        assert!(!xml.contains("<LogonTrigger>"));
+        assert!(xml.contains(&format!("<UserId>{sid}</UserId>")));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(xml.contains("<AllowStartOnDemand>true</AllowStartOnDemand>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<Priority>4</Priority>"));
+        assert!(xml.contains("<Arguments>--from-task</Arguments>"));
+        assert!(xml.contains(r"A&amp;B &lt;Test&gt;\Tiếng Việt\neounikey.exe"));
 
-        let extracted = extract_xml_command(&xml_no_auto).expect("command extracted");
+        let extracted = extract_xml_command(&xml).expect("command extracted");
         assert!(paths_equal_windows(&extracted, exe));
 
-        let xml_auto = build_task_xml(sid, exe, dir, true);
-        assert!(xml_auto.contains("<LogonTrigger>"));
-        assert!(xml_auto.contains(&format!("<UserId>{sid}</UserId>")));
-
-        let encoded = encode_utf16le_with_bom(&xml_auto);
+        let encoded = encode_utf16le_with_bom(&xml);
         assert_eq!(&encoded[..2], &[0xFF, 0xFE]);
         let decoded = decode_schtasks_xml(&encoded).expect("decode utf16le");
-        assert_eq!(decoded, xml_auto);
+        assert_eq!(decoded, xml);
     }
 
     #[test]

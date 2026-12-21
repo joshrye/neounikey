@@ -1161,11 +1161,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             AdminOpResult::Ok => {}
                             AdminOpResult::Cancelled => {
                                 def.run_as_admin = true;
-                                def.auto_start = prev.auto_start;
                             }
                             AdminOpResult::Failed(e) => {
                                 def.run_as_admin = true;
-                                def.auto_start = prev.auto_start;
                                 msg_box(hwnd, &e, "Error", MB_ICONERROR);
                             }
                         }
@@ -1183,10 +1181,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     if want == prev.run_as_admin {
                         return 0;
                     }
-                    let auto_start = unsafe { get_chk(hwnd, IDC_AUTO_START) };
                     let vi = prev.viet_gui;
                     let res = if want {
-                        admin::enable_admin_task(hwnd, auto_start)
+                        admin::enable_admin_task(hwnd)
                     } else {
                         admin::disable_admin_task(hwnd)
                     };
@@ -1224,35 +1221,6 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     }
                     return 0;
                 }
-                IDC_AUTO_START => {
-                    let want_auto = unsafe { get_chk(hwnd, IDC_AUTO_START) };
-                    let prev = hooks::get_pref_snapshot();
-                    if want_auto == prev.auto_start {
-                        return 0;
-                    }
-                    if prev.run_as_admin {
-                        match admin::enable_admin_task(hwnd, want_auto) {
-                            AdminOpResult::Ok => {
-                                unsafe { apply_config_from_hwnd(hwnd) };
-                            }
-                            AdminOpResult::Cancelled => {
-                                unsafe { set_chk(hwnd, IDC_AUTO_START, !want_auto) };
-                            }
-                            AdminOpResult::Failed(e) => {
-                                unsafe { set_chk(hwnd, IDC_AUTO_START, !want_auto) };
-                                let prefix = if prev.viet_gui {
-                                    "Không thể cập nhật tác vụ admin trong Task Scheduler:"
-                                } else {
-                                    "Failed to update admin task in Task Scheduler:"
-                                };
-                                msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
-                            }
-                        }
-                    } else {
-                        unsafe { apply_config_from_hwnd(hwnd) };
-                    }
-                    return 0;
-                }
                 IDC_VIET_GUI => {
                     unsafe { apply_config_from_hwnd(hwnd) };
                     unsafe { DestroyWindow(hwnd) };
@@ -1262,7 +1230,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 IDC_SW_CTRL | IDC_SW_SHIFT | IDC_SW_ALT | IDC_SW_WIN
                 | IDC_FREE_MARKING | IDC_MODERN_STYLE
                 | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_SOUND_SWITCH
-                | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_PER_APP => {
+                | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_AUTO_START | IDC_PER_APP => {
                     unsafe { apply_config_from_hwnd(hwnd) };
                     return 0;
                 }

@@ -617,9 +617,7 @@ pub fn save_config_to_file(path: &Path, pref: &UserPref) -> Result<(), String> {
 #[cfg(windows)]
 pub fn load_config() -> UserPref {
     let mut pref = load_config_from_file(&default_config_path()).unwrap_or_default();
-    if !pref.run_as_admin {
-        pref.auto_start = is_autostart_enabled();
-    }
+    pref.auto_start = is_autostart_enabled();
     pref.validate();
     pref
 }
@@ -629,7 +627,7 @@ pub fn save_config(pref: &UserPref) -> bool {
     if save_config_to_file(&default_config_path(), pref).is_err() {
         return false;
     }
-    set_autostart(pref.auto_start && !pref.run_as_admin);
+    set_autostart(pref.auto_start);
     true
 }
 
