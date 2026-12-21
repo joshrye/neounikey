@@ -398,22 +398,27 @@ fn current_user_sid() -> Result<String, String> {
             return Err(format!("GetTokenInformation size query failed (error {err})."));
         }
         let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        let byte_len = buf.len() * 8;
         let ok = GetTokenInformation(
             token,
             TokenUser,
             buf.as_mut_ptr().cast(),
-            (buf.len() * 8) as u32,
+            byte_len as u32,
             &mut needed,
         );
+        let err = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(token);
-        if ok == 0 || (buf.len() * 8) < std::mem::size_of::<TOKEN_USER>() {
-            return Err(format!("GetTokenInformation failed (error {}).", GetLastError()));
+        if ok == 0 {
+            return Err(format!("GetTokenInformation failed (error {err})."));
         }
-        let user_ptr = buf.as_ptr().cast::<TOKEN_USER>();
-        if !user_ptr.is_aligned() {
-            return Err("GetTokenInformation returned misaligned TOKEN_USER buffer.".into());
+        let min_size = std::mem::size_of::<TOKEN_USER>();
+        if byte_len < min_size || (needed as usize) < min_size {
+            return Err(format!(
+                "GetTokenInformation returned short TOKEN_USER buffer ({needed} bytes)."
+            ));
         }
-        let user = &*user_ptr;
+        const { assert!(std::mem::align_of::<TOKEN_USER>() <= std::mem::align_of::<u64>()) };
+        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
         let mut sid_str = ptr::null_mut();
         if ConvertSidToStringSidW(user.User.Sid, &mut sid_str) == 0 || sid_str.is_null() {
             return Err(format!("ConvertSidToStringSidW failed (error {}).", GetLastError()));
@@ -425,9 +430,6 @@ fn current_user_sid() -> Result<String, String> {
             }
         }
         let _free_sid = LocalFreeGuard(sid_str);
-        if !sid_str.is_aligned() {
-            return Err("ConvertSidToStringSidW returned misaligned string pointer.".into());
-        }
         let mut len = 0usize;
         while *sid_str.add(len) != 0 {
             len += 1;

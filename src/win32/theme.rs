@@ -53,7 +53,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_THEMECHANGED, WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
 };
 
-use crate::win32::{from_wide, get_window_text, reg, to_wide, windows_build_number};
+use crate::win32::{from_wide, get_window_text, pixel_count, reg, to_wide, windows_build_number};
 
 const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: u32 = 19;
@@ -500,9 +500,6 @@ pub fn is_theme_change_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
                 return wp == 0 || wp == SPI_SETNONCLIENTMETRICS as WPARAM;
             }
             let ptr = lp as *const u16;
-            if !ptr.is_aligned() {
-                return false;
-            }
             let s = unsafe {
                 let mut len = 0usize;
                 while len < 64 && *ptr.add(len) != 0 {
@@ -1371,7 +1368,7 @@ fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
     unsafe { GetClientRect(hwnd, &mut rc) };
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if w > 0 && h > 0 {
+    if let Some(px_count) = pixel_count(w, h) {
         let dpi = dpi_for_window(hwnd);
         let target = current_combo_visual_state(hwnd);
         let enabled = target != ComboVisualState::Disabled;
@@ -1400,9 +1397,9 @@ fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
             let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
             let mem_dc = CreateCompatibleDC(hdc);
             let px_ptr = bits.cast::<u32>();
-            let pixel_count = w.checked_mul(h).unwrap_or(0) as usize;
-            if !hbmp.is_null() && !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 && !mem_dc.is_null() {
-                let pixels = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
+            if !hbmp.is_null() && !px_ptr.is_null() && !mem_dc.is_null() {
+                // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
+                let pixels = std::slice::from_raw_parts_mut(px_ptr, px_count);
                 let radius = 3.5 * (dpi as f32 / 96.0);
                 fill_rounded_box_dib(pixels, w as usize, h as usize, radius, DARK_BG, border, fill);
 
@@ -1807,7 +1804,6 @@ mod tests {
             SPI_SETHIGHCONTRAST as WPARAM,
             1
         ));
-        assert!(!is_theme_change_msg(WM_SETTINGCHANGE, 999, 1));
         assert!(!is_theme_change_msg(WM_SETTINGCHANGE, 999, 0));
     }
 

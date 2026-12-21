@@ -185,7 +185,8 @@ struct CtrlLayout {
     h: i32,
 }
 
-// SAFETY: Win32 HWND handles are only passed to Win32 APIs and guarded by Mutex.
+// SAFETY: Win32 HWND values are opaque process-wide handles, not dereferenced pointers;
+// thread-affine Win32 calls still execute on the owning UI thread.
 unsafe impl Send for CtrlLayout {}
 
 struct DialogCtx {
@@ -220,7 +221,8 @@ impl Default for DialogCtx {
     }
 }
 
-// SAFETY: Win32 HWND/HFONT/HICON/HIMAGELIST handles are only passed to Win32 APIs and guarded by Mutex.
+// SAFETY: Win32 HWND/HFONT/HICON/HIMAGELIST values are opaque process-wide handles, not
+// dereferenced pointers; thread-affine Win32 calls still execute on the owning UI thread.
 unsafe impl Send for DialogCtx {}
 
 struct UiState {
@@ -237,7 +239,8 @@ struct UiState {
     keymap_edit: Vec<KeyMapEntry>,
 }
 
-// SAFETY: Win32 handles inside UiState are only passed to Win32 APIs and guarded by Mutex.
+// SAFETY: All Win32 handles in UiState are opaque process-wide identifiers, not dereferenced
+// pointers; thread-affine Win32 calls still execute on the owning UI thread.
 unsafe impl Send for UiState {}
 
 fn ui_lock() -> &'static Mutex<UiState> {
@@ -804,7 +807,7 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
 fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let new_dpi = (wp & 0xFFFF) as u32;
     let rc_ptr = lp as *const RECT;
-    let suggested = if !rc_ptr.is_null() && rc_ptr.is_aligned() {
+    let suggested = if !rc_ptr.is_null() {
         Some(unsafe { *rc_ptr })
     } else {
         None
@@ -1178,7 +1181,7 @@ unsafe extern "system" fn hotkey_edit_subclass(
     match msg {
         WM_GETDLGCODE => {
             let msg_ptr = lp as *const MSG;
-            if !msg_ptr.is_null() && msg_ptr.is_aligned() {
+            if !msg_ptr.is_null() {
                 let m = unsafe { *msg_ptr };
                 if m.message == WM_KEYDOWN && m.wParam == usize::from(VK_TAB) {
                     return 0;

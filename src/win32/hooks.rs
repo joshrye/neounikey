@@ -104,7 +104,8 @@ struct HookState {
     scan_shift: u16,
 }
 
-// HWND is only accessed through Win32 APIs and guarded by Mutex.
+// SAFETY: HWND values are opaque process-wide window handles, not dereferenced pointers;
+// thread-affine Win32 calls still execute on their owning thread.
 unsafe impl Send for HookState {}
 
 impl HookState {
@@ -802,7 +803,7 @@ unsafe fn send_ime_ping(hwnd_focus: HWND) {
             }
         }
         if !himc.is_null() {
-            // Two-byte aligned UTF-16 buffer carrying the same `[b'a', b'b']` bytes.
+            // Preserves legacy UniKeyNT ping payload: single UTF-16 code unit U+6261 (LE bytes `b"ab"`), byte length 2.
             let comp: [u16; 2] = [u16::from_le_bytes([b'a', b'b']), 0];
             ImmSetOpenStatus(himc, 1);
             ImmSetCompositionStringW(
@@ -1032,7 +1033,7 @@ fn execute_injection_inner(action: InjectAction) {
 unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let kbd_hook = KBD_HOOK.load(Ordering::Acquire) as HHOOK;
     let kb_ptr = l_param as *const KBDLLHOOKSTRUCT;
-    if n_code < 0 || kb_ptr.is_null() || !kb_ptr.is_aligned() {
+    if n_code < 0 || kb_ptr.is_null() {
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
     let kb = unsafe { *kb_ptr };

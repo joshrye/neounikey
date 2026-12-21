@@ -26,7 +26,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
-use crate::win32::{WM_APP_TRAY, create_ui_font, icons, render_glyph_bitmap, rgb, theme, to_wide};
+use crate::win32::{
+    WM_APP_TRAY, create_ui_font, icons, pixel_count, render_glyph_bitmap, rgb, theme, to_wide,
+};
 
 pub const TRAY_ICON_ID: u32 = 6847;
 
@@ -104,7 +106,19 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
         };
         let mut bits: *mut c_void = ptr::null_mut();
         let hbm_color = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-        if hbm_color.is_null() {
+        let px_ptr = bits.cast::<u32>();
+        let Some(px_count) = pixel_count(size, size) else {
+            if !hbm_color.is_null() {
+                DeleteObject(hbm_color);
+            }
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return ptr::null_mut();
+        };
+        if hbm_color.is_null() || px_ptr.is_null() {
+            if !hbm_color.is_null() {
+                DeleteObject(hbm_color);
+            }
             DeleteDC(mem_dc);
             ReleaseDC(ptr::null_mut(), screen_dc);
             return ptr::null_mut();
@@ -130,20 +144,17 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
         SelectObject(mem_dc, old_font);
         DeleteObject(font);
 
-        // Make DIB alpha channel opaque where drawn (border pixels transparent)
-        let pixel_count = size.checked_mul(size).unwrap_or(0) as usize;
-        let px_ptr = bits.cast::<u32>();
-        if !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 {
-            let px = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
-            for y in 0..size {
-                for x in 0..size {
-                    let is_corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
-                    let idx = (y * size + x) as usize;
-                    if is_corner {
-                        px[idx] = 0;
-                    } else {
-                        px[idx] |= 0xFF00_0000;
-                    }
+        // Make DIB alpha channel opaque where drawn (border pixels transparent).
+        // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
+        let px = std::slice::from_raw_parts_mut(px_ptr, px_count);
+        for y in 0..size {
+            for x in 0..size {
+                let is_corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
+                let idx = (y * size + x) as usize;
+                if is_corner {
+                    px[idx] = 0;
+                } else {
+                    px[idx] |= 0xFF00_0000;
                 }
             }
         }

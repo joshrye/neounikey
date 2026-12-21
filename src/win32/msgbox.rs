@@ -158,7 +158,7 @@ fn mb_get_string(id: i32) -> Option<String> {
         return None;
     }
     let ptr = unsafe { get_str((id - 1) as u32) };
-    if ptr.is_null() || !ptr.is_aligned() {
+    if ptr.is_null() {
         return None;
     }
     let mut len = 0usize;
@@ -427,7 +427,7 @@ fn paint_colors(mode: ThemeMode) -> (COLORREF, COLORREF, COLORREF) {
 
 fn with_state<R>(hwnd: HWND, f: impl FnOnce(&MsgBoxState) -> R) -> Option<R> {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const MsgBoxState;
-    if ptr.is_null() || !ptr.is_aligned() {
+    if ptr.is_null() {
         None
     } else {
         // SAFETY: `hwnd` stores `&state` from `show_message_box` for the dialog's lifetime,
@@ -446,7 +446,7 @@ unsafe extern "system" fn msgbox_wnd_proc(
 ) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = lp as *const CREATESTRUCTW;
-        if !cs.is_null() && cs.is_aligned() {
+        if !cs.is_null() {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
             }

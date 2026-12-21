@@ -174,6 +174,15 @@ pub fn is_windows_11() -> bool {
     windows_build_number() >= 22000
 }
 
+/// Returns `w * h` as `usize` when both dimensions are strictly positive and their product fits in `i32` and `usize`.
+pub(crate) fn pixel_count(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let prod = w.checked_mul(h)?;
+    usize::try_from(prod).ok()
+}
+
 fn font_exists(face: &str) -> bool {
     unsafe extern "system" fn enum_proc(
         _lf: *const LOGFONTW,
@@ -182,7 +191,7 @@ fn font_exists(face: &str) -> bool {
         lp: LPARAM,
     ) -> i32 {
         let found = lp as *mut bool;
-        if !found.is_null() && found.is_aligned() {
+        if !found.is_null() {
             unsafe { *found = true };
         }
         0
@@ -367,6 +376,12 @@ fn render_glyph_bitmap_from_alpha(
     color: COLORREF,
     premultiply: bool,
 ) -> HBITMAP {
+    let Some(px_count) = pixel_count(size, size) else {
+        return ptr::null_mut();
+    };
+    if alpha.len() < px_count {
+        return ptr::null_mut();
+    }
     let tr = color & 0xFF;
     let tg = (color >> 8) & 0xFF;
     let tb = (color >> 16) & 0xFF;
@@ -400,31 +415,32 @@ fn render_glyph_bitmap_from_alpha(
         let mut bits: *mut c_void = ptr::null_mut();
         let hbm = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
         ReleaseDC(ptr::null_mut(), screen_dc);
-        if hbm.is_null() {
+        let px_ptr = bits.cast::<u32>();
+        if hbm.is_null() || px_ptr.is_null() {
+            if !hbm.is_null() {
+                DeleteObject(hbm);
+            }
             return ptr::null_mut();
         }
 
-        let px_ptr = bits.cast::<u32>();
-        let pixel_count = size.checked_mul(size).unwrap_or(0) as usize;
-        if !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 && alpha.len() >= pixel_count {
-            let pixels = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
-            for y in 0..size {
-                let src_row = (y * size) as usize;
-                let dst_row = ((size - 1 - y) * size) as usize;
-                for x in 0..size as usize {
-                    let a = alpha[src_row + x] as u32;
-                    if a > 0 {
-                        let (r, g, b) = if premultiply {
-                            (
-                                (tr * a + 127) / 255,
-                                (tg * a + 127) / 255,
-                                (tb * a + 127) / 255,
-                            )
-                        } else {
-                            (tr, tg, tb)
-                        };
-                        pixels[dst_row + x] = (a << 24) | (r << 16) | (g << 8) | b;
-                    }
+        // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
+        let pixels = std::slice::from_raw_parts_mut(px_ptr, px_count);
+        for y in 0..size {
+            let src_row = (y * size) as usize;
+            let dst_row = ((size - 1 - y) * size) as usize;
+            for x in 0..size as usize {
+                let a = alpha[src_row + x] as u32;
+                if a > 0 {
+                    let (r, g, b) = if premultiply {
+                        (
+                            (tr * a + 127) / 255,
+                            (tg * a + 127) / 255,
+                            (tb * a + 127) / 255,
+                        )
+                    } else {
+                        (tr, tg, tb)
+                    };
+                    pixels[dst_row + x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
         }
@@ -902,6 +918,21 @@ mod tests {
             ReleaseDC(ptr::null_mut(), screen_dc);
             DestroyIcon(hicon);
         }
+    }
+
+    #[test]
+    fn pixel_count_and_glyph_bitmap_reject_invalid_inputs() {
+        assert_eq!(pixel_count(16, 16), Some(256));
+        assert_eq!(pixel_count(0, 16), None);
+        assert_eq!(pixel_count(16, 0), None);
+        assert_eq!(pixel_count(-1, 16), None);
+        assert_eq!(pixel_count(16, -1), None);
+        assert_eq!(pixel_count(-1, -1), None);
+        assert_eq!(pixel_count(i32::MAX, i32::MAX), None);
+
+        assert!(render_glyph_bitmap_from_alpha(&[], 0, rgb(0, 0, 0), true).is_null());
+        assert!(render_glyph_bitmap_from_alpha(&[0u8; 4], -4, rgb(0, 0, 0), true).is_null());
+        assert!(render_glyph_bitmap_from_alpha(&[0u8; 15], 4, rgb(0, 0, 0), true).is_null());
     }
 
     #[test]

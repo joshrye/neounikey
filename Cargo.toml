@@ -2,6 +2,7 @@
 name = "neounikey"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Clean-room Rust rewrite of UniKeyNT 4.6 RC2 Vietnamese Input Method Editor for Windows"
 license = "ISC"
 

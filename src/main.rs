@@ -45,7 +45,8 @@ mod app {
         wm_taskbar_created: u32,
     }
 
-    // SAFETY: Win32 HWND/HICON handles are only passed to Win32 APIs and guarded by Mutex.
+    // SAFETY: Win32 HWND/HICON values are opaque process-wide handles, not dereferenced pointers;
+    // thread-affine Win32 calls still execute on the owning UI thread.
     unsafe impl Send for MainState {}
 
     fn main_state() -> &'static Mutex<MainState> {
