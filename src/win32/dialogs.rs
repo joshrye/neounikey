@@ -27,24 +27,27 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, VK_BACK, VK_DELETE, VK_ESCAPE, VK_PACKET, VK_TAB,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
     BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CallWindowProcW, CreateWindowExW, DI_NORMAL,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL,
     DLGC_WANTALLKEYS, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
     ES_CENTER,
-    GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
+    GWL_EXSTYLE, GWL_STYLE, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
     LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW,
     IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
     PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CUT,
-    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_PAINT, WM_PASTE,
-    WM_SETFONT, WM_SETICON, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC,
-    WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE,
+    WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_SETFONT, WM_SETICON, WM_SYSCHAR,
+    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
+    WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use crate::charsets::{
@@ -144,6 +147,7 @@ const IDC_KM_DOWN: usize = 1110;
 const IDC_KM_CANCEL: usize = 2;
 
 const UI_FONT_HEIGHT_96: i32 = 12;
+const HOTKEY_SUBCLASS_ID: usize = 0x4E55_484B; // "NUHK"
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
@@ -181,6 +185,7 @@ struct CtrlLayout {
     h: i32,
 }
 
+// SAFETY: Win32 HWND handles are only passed to Win32 APIs and guarded by Mutex.
 unsafe impl Send for CtrlLayout {}
 
 struct DialogCtx {
@@ -215,6 +220,7 @@ impl Default for DialogCtx {
     }
 }
 
+// SAFETY: Win32 HWND/HFONT/HICON/HIMAGELIST handles are only passed to Win32 APIs and guarded by Mutex.
 unsafe impl Send for DialogCtx {}
 
 struct UiState {
@@ -227,11 +233,11 @@ struct UiState {
     pref: UserPref,
     tk_swap_to_composite: bool,
     hotkey_key_vk: u32,
-    orig_hotkey_edit_proc: WNDPROC,
     macro_edit: MacroTable,
     keymap_edit: Vec<KeyMapEntry>,
 }
 
+// SAFETY: Win32 handles inside UiState are only passed to Win32 APIs and guarded by Mutex.
 unsafe impl Send for UiState {}
 
 fn ui_lock() -> &'static Mutex<UiState> {
@@ -247,7 +253,6 @@ fn ui_lock() -> &'static Mutex<UiState> {
             pref: UserPref::default(),
             tk_swap_to_composite: false,
             hotkey_key_vk: 0,
-            orig_hotkey_edit_proc: None,
             macro_edit: MacroTable::new(),
             keymap_edit: Vec::new(),
         })
@@ -798,8 +803,9 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
 
 fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let new_dpi = (wp & 0xFFFF) as u32;
-    let suggested = if lp != 0 {
-        Some(unsafe { *(lp as *const RECT) })
+    let rc_ptr = lp as *const RECT;
+    let suggested = if !rc_ptr.is_null() && rc_ptr.is_aligned() {
+        Some(unsafe { *rc_ptr })
     } else {
         None
     };
@@ -810,9 +816,6 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 fn destroy_dialog_ctx(kind: DialogKind) {
     let (old_font, old_lists, old_big, old_small, old_about_icon) = {
         let mut ui = ui_lock().lock().unwrap();
-        if matches!(kind, DialogKind::Config) {
-            ui.orig_hotkey_edit_proc = None;
-        }
         if matches!(kind, DialogKind::Toolkit) {
             ui.tk_swap_to_composite = false;
         }
@@ -1095,16 +1098,7 @@ pub fn show_config_dialog() {
             IDC_SW_KEY,
         );
         if !key_edit.is_null() {
-            let orig = SetWindowLongPtrW(key_edit, GWLP_WNDPROC, hotkey_edit_proc as *const () as isize);
-            let orig_proc: WNDPROC = if orig != 0 {
-                Some(std::mem::transmute::<
-                    isize,
-                    unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-                >(orig))
-            } else {
-                None
-            };
-            ui_lock().lock().unwrap().orig_hotkey_edit_proc = orig_proc;
+            SetWindowSubclass(key_edit, Some(hotkey_edit_subclass), HOTKEY_SUBCLASS_ID, 0);
         }
         set_chk(hwnd, IDC_SW_CTRL, pref.switch_hotkey.ctrl);
         set_chk(hwnd, IDC_SW_SHIFT, pref.switch_hotkey.shift);
@@ -1168,20 +1162,24 @@ pub fn show_config_dialog() {
     finalize_dialog(hwnd, DialogKind::Config, cb);
 }
 
-unsafe extern "system" fn hotkey_edit_proc(
+unsafe extern "system" fn hotkey_edit_subclass(
     hwnd: HWND,
     msg: u32,
     wp: WPARAM,
     lp: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
 ) -> LRESULT {
-    let (orig, parent) = {
-        let ui = ui_lock().lock().unwrap();
-        (ui.orig_hotkey_edit_proc, ui.config.hwnd)
-    };
+    if msg == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(hwnd, Some(hotkey_edit_subclass), HOTKEY_SUBCLASS_ID) };
+        return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    }
+    let parent = ui_lock().lock().unwrap().config.hwnd;
     match msg {
         WM_GETDLGCODE => {
-            if lp != 0 {
-                let m = unsafe { *(lp as *const MSG) };
+            let msg_ptr = lp as *const MSG;
+            if !msg_ptr.is_null() && msg_ptr.is_aligned() {
+                let m = unsafe { *msg_ptr };
                 if m.message == WM_KEYDOWN && m.wParam == usize::from(VK_TAB) {
                     return 0;
                 }
@@ -1201,22 +1199,16 @@ unsafe extern "system" fn hotkey_edit_proc(
                 return 0;
             };
             ui_lock().lock().unwrap().hotkey_key_vk = new_vk;
-            unsafe {
-                set_window_text(hwnd, &SwitchHotkey::vk_to_label(new_vk));
-                if !parent.is_null() {
-                    apply_config_from_hwnd(parent);
-                }
+            set_window_text(hwnd, &SwitchHotkey::vk_to_label(new_vk));
+            if !parent.is_null() {
+                unsafe { apply_config_from_hwnd(parent) };
             }
             return 0;
         }
         WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR | WM_PASTE | WM_CUT => return 0,
         _ => {}
     }
-    if orig.is_some() {
-        unsafe { CallWindowProcW(orig, hwnd, msg, wp, lp) }
-    } else {
-        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
-    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
 unsafe fn apply_config_from_hwnd(hwnd: HWND) {

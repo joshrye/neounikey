@@ -45,6 +45,7 @@ mod app {
         wm_taskbar_created: u32,
     }
 
+    // SAFETY: Win32 HWND/HICON handles are only passed to Win32 APIs and guarded by Mutex.
     unsafe impl Send for MainState {}
 
     fn main_state() -> &'static Mutex<MainState> {

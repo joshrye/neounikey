@@ -78,7 +78,14 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
 
     unsafe {
         let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return ptr::null_mut();
+        }
         let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return ptr::null_mut();
+        }
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -93,15 +100,15 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
                 biClrUsed: 0,
                 biClrImportant: 0,
             },
-            bmiColors: [RGBQUAD {
-                rgbBlue: 0,
-                rgbGreen: 0,
-                rgbRed: 0,
-                rgbReserved: 0,
-            }],
+            bmiColors: [RGBQUAD::default()],
         };
         let mut bits: *mut c_void = ptr::null_mut();
         let hbm_color = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+        if hbm_color.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return ptr::null_mut();
+        }
         let old_bm = SelectObject(mem_dc, hbm_color);
 
         let brush = CreateSolidBrush(bg);
@@ -124,8 +131,10 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
         DeleteObject(font);
 
         // Make DIB alpha channel opaque where drawn (border pixels transparent)
-        if !bits.is_null() {
-            let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+        let pixel_count = size.checked_mul(size).unwrap_or(0) as usize;
+        let px_ptr = bits.cast::<u32>();
+        if !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 {
+            let px = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
             for y in 0..size {
                 for x in 0..size {
                     let is_corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
@@ -161,7 +170,7 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
 }
 
 fn new_notify_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
-    let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    let mut nid = NOTIFYICONDATAW::default();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = TRAY_ICON_ID;
@@ -240,7 +249,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
             if pos >= 0 {
                 let hbm = render_glyph_bitmap(glyph, icon_size, icon_color);
                 if !hbm.is_null() {
-                    let mut mii: MENUITEMINFOW = std::mem::zeroed();
+                    let mut mii = MENUITEMINFOW::default();
                     mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
                     mii.fMask = MIIM_BITMAP;
                     mii.hbmpItem = hbm;

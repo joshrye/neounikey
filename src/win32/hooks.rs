@@ -361,6 +361,9 @@ pub fn start_hooks() -> JoinHandle<()> {
         if !win_ev.is_null() {
             UnhookWinEvent(win_ev);
         }
+        KBD_HOOK.store(0, Ordering::Release);
+        MOUSE_HOOK.store(0, Ordering::Release);
+        WIN_EVENT_HOOK.store(0, Ordering::Release);
         let st = state_lock().lock().unwrap();
         let _ = st.process_states.save(&default_process_state_path());
         HOOK_RUNNING.store(false, Ordering::SeqCst);
@@ -394,7 +397,7 @@ fn query_exe_basename_upper(pid: u32) -> Option<String> {
         let mut sz = buf.len() as u32;
         let ok = QueryFullProcessImageNameA(h, 0, buf.as_mut_ptr(), &mut sz);
         CloseHandle(h);
-        if ok == 0 || sz == 0 {
+        if ok == 0 || sz == 0 || (sz as usize) > buf.len() {
             return None;
         }
         let path = String::from_utf8_lossy(&buf[..sz as usize]);
@@ -500,7 +503,7 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_is_gdk = false;
             return;
         }
-        let mut gui: GUITHREADINFO = std::mem::zeroed();
+        let mut gui = GUITHREADINFO::default();
         gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let has_gui = GetGUIThreadInfo(tid, &mut gui) != 0;
         let focus = if has_gui { gui.hwndFocus } else { fg };
@@ -759,7 +762,7 @@ fn push_backspace_inputs(inputs: &mut Vec<INPUT>, scan_back: u16, count: usize, 
     }
 }
 
-unsafe fn flush_inputs(inputs: &[INPUT]) {
+fn flush_inputs(inputs: &[INPUT]) {
     if !inputs.is_empty() {
         unsafe {
             SendInput(
@@ -799,7 +802,8 @@ unsafe fn send_ime_ping(hwnd_focus: HWND) {
             }
         }
         if !himc.is_null() {
-            let comp = [b'a', b'b', 0];
+            // Two-byte aligned UTF-16 buffer carrying the same `[b'a', b'b']` bytes.
+            let comp: [u16; 2] = [u16::from_le_bytes([b'a', b'b']), 0];
             ImmSetOpenStatus(himc, 1);
             ImmSetCompositionStringW(
                 himc,
@@ -852,7 +856,7 @@ fn send_batched_replace(
     if release_rshift {
         push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
     }
-    unsafe { flush_inputs(&inputs) };
+    flush_inputs(&inputs);
 }
 
 fn execute_injection(action: InjectAction) {
@@ -920,7 +924,7 @@ fn execute_injection(action: InjectAction) {
                         }
                         push_backspace_inputs(&mut pre, scan_back, backspaces + extra_bs, extra);
                     }
-                    unsafe { flush_inputs(&pre) };
+                    flush_inputs(&pre);
                 }
                 {
                     let mut st = state_lock().lock().unwrap();
@@ -939,7 +943,7 @@ fn execute_injection(action: InjectAction) {
                 if rel_r {
                     push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
                 }
-                unsafe { flush_inputs(&inputs) };
+                flush_inputs(&inputs);
             } else {
                 if use_ime {
                     unsafe { send_ime_ping(hwnd_focus) };
@@ -1027,10 +1031,11 @@ fn execute_injection_inner(action: InjectAction) {
 
 unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
     let kbd_hook = KBD_HOOK.load(Ordering::Acquire) as HHOOK;
-    if n_code < 0 || l_param == 0 {
+    let kb_ptr = l_param as *const KBDLLHOOKSTRUCT;
+    if n_code < 0 || kb_ptr.is_null() || !kb_ptr.is_aligned() {
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
-    let kb = unsafe { *(l_param as *const KBDLLHOOKSTRUCT) };
+    let kb = unsafe { *kb_ptr };
     let vk = kb.vkCode as VIRTUAL_KEY;
     let is_up = (kb.flags & LLKHF_UP) != 0;
     let is_injected = (kb.flags & LLKHF_INJECTED) != 0;

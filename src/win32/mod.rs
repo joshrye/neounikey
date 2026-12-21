@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CreateBitmap,
@@ -12,7 +13,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     GGO_GRAY8_BITMAP, GLYPHMETRICS, GetDC, GetGlyphOutlineW, GetTextMetricsW, HBITMAP, HFONT,
     LOGFONTW, MAT2, RGBQUAD, ReleaseDC, SelectObject, TEXTMETRICW,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -157,32 +159,12 @@ pub mod icons {
 pub fn windows_build_number() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
     *BUILD.get_or_init(|| {
-        #[repr(C)]
-        struct OsVersionInfoW {
-            dw_os_version_info_size: u32,
-            dw_major_version: u32,
-            dw_minor_version: u32,
-            dw_build_number: u32,
-            dw_platform_id: u32,
-            sz_csd_version: [u16; 128],
-        }
-        type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
-        unsafe {
-            let ntdll = GetModuleHandleW(to_wide("ntdll.dll").as_ptr());
-            if ntdll.is_null() {
-                return 0;
-            }
-            let Some(proc) = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr().cast::<u8>()) else {
-                return 0;
-            };
-            let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
-            let mut info: OsVersionInfoW = std::mem::zeroed();
-            info.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
-            if rtl_get_version(&mut info) == 0 && info.dw_major_version >= 10 {
-                info.dw_build_number
-            } else {
-                0
-            }
+        let mut info = OSVERSIONINFOW::default();
+        info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        if unsafe { RtlGetVersion(&mut info) } == 0 && info.dwMajorVersion >= 10 {
+            info.dwBuildNumber
+        } else {
+            0
         }
     })
 }
@@ -199,10 +181,13 @@ fn font_exists(face: &str) -> bool {
         _font_type: u32,
         lp: LPARAM,
     ) -> i32 {
-        unsafe { *(lp as *mut bool) = true };
+        let found = lp as *mut bool;
+        if !found.is_null() && found.is_aligned() {
+            unsafe { *found = true };
+        }
         0
     }
-    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    let mut lf = LOGFONTW::default();
     lf.lfCharSet = DEFAULT_CHARSET;
     let w = to_wide(face);
     let copy_len = w.len().min(lf.lfFaceName.len());
@@ -243,7 +228,7 @@ pub fn icon_font_family() -> &'static str {
 }
 
 fn create_font(face: &str, height: i32, bold: bool, quality: u8) -> HFONT {
-    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    let mut lf = LOGFONTW::default();
     lf.lfHeight = height;
     lf.lfWeight = if bold { FW_BOLD } else { FW_NORMAL } as i32;
     lf.lfCharSet = DEFAULT_CHARSET;
@@ -289,7 +274,7 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
         }
         let old_font = SelectObject(mem_dc, font);
 
-        let mut tm: TEXTMETRICW = std::mem::zeroed();
+        let mut tm = TEXTMETRICW::default();
         let has_tm = GetTextMetricsW(mem_dc, &mut tm) != 0;
         let mat = MAT2 {
             eM11: FIXED { fract: 0, value: 1 },
@@ -297,7 +282,7 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
             eM21: FIXED { fract: 0, value: 0 },
             eM22: FIXED { fract: 0, value: 1 },
         };
-        let mut gm: GLYPHMETRICS = std::mem::zeroed();
+        let mut gm = GLYPHMETRICS::default();
         let buf_size = GetGlyphOutlineW(
             mem_dc,
             glyph as u32,
@@ -419,8 +404,10 @@ fn render_glyph_bitmap_from_alpha(
             return ptr::null_mut();
         }
 
-        if !bits.is_null() {
-            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
+        let px_ptr = bits.cast::<u32>();
+        let pixel_count = size.checked_mul(size).unwrap_or(0) as usize;
+        if !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 && alpha.len() >= pixel_count {
+            let pixels = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
             for y in 0..size {
                 let src_row = (y * size) as usize;
                 let dst_row = ((size - 1 - y) * size) as usize;
@@ -492,7 +479,7 @@ pub fn open_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)])
     filter.push(0);
     let mut file_buf = vec![0u16; 1024];
     let wtitle = to_wide(title);
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    let mut ofn = OPENFILENAMEW::default();
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;
     ofn.lpstrFilter = filter.as_ptr();
@@ -524,7 +511,7 @@ pub fn save_file_dialog(
     let mut file_buf = vec![0u16; 1024];
     let wtitle = to_wide(title);
     let wext = to_wide(default_ext);
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    let mut ofn = OPENFILENAMEW::default();
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;
     ofn.lpstrFilter = filter.as_ptr();
@@ -560,7 +547,7 @@ pub fn load_app_icon_shared(small: bool) -> HICON {
         let cy = GetSystemMetrics(cy_metric);
         LoadImageW(
             instance(),
-            IDI_APP_ICON as usize as *const u16,
+            ptr::without_provenance::<u16>(IDI_APP_ICON as usize),
             IMAGE_ICON,
             cx,
             cy,
@@ -576,7 +563,7 @@ pub fn load_app_icon_at_size(size: i32) -> HICON {
     unsafe {
         LoadImageW(
             instance(),
-            IDI_APP_ICON as usize as *const u16,
+            ptr::without_provenance::<u16>(IDI_APP_ICON as usize),
             IMAGE_ICON,
             size,
             size,
@@ -604,7 +591,7 @@ pub fn load_app_icon_for_dpi(dpi: u32, small: bool) -> HICON {
         };
         LoadImageW(
             instance(),
-            IDI_APP_ICON as usize as *const u16,
+            ptr::without_provenance::<u16>(IDI_APP_ICON as usize),
             IMAGE_ICON,
             cx,
             cy,
@@ -823,7 +810,7 @@ mod tests {
         let hbm_premul = render_glyph_bitmap_from_alpha(&alpha, size, rgb(fg, fg, fg), true);
         assert!(!hbm_premul.is_null());
         unsafe {
-            let mut bm: BITMAP = std::mem::zeroed();
+            let mut bm = BITMAP::default();
             assert_ne!(
                 GetObjectW(
                     hbm_premul,
@@ -887,6 +874,7 @@ mod tests {
             DeleteObject(br);
             assert_ne!(DrawIconEx(mem_dc, 0, 0, hicon, size, size, 0, ptr::null_mut(), DI_NORMAL), 0);
             GdiFlush();
+            assert!(!bits.is_null());
 
             let pixels = std::slice::from_raw_parts(bits as *const u32, (size * size) as usize);
             let mut checked_semi = false;

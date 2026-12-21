@@ -5,6 +5,7 @@
 //! rest of the app uses dark mode. When dark mode is active, `msg_box` routes supported flags
 //! through this custom modal dialog styled with the shared palette in [`crate::win32::theme`].
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
@@ -157,7 +158,7 @@ fn mb_get_string(id: i32) -> Option<String> {
         return None;
     }
     let ptr = unsafe { get_str((id - 1) as u32) };
-    if ptr.is_null() {
+    if ptr.is_null() || !ptr.is_aligned() {
         return None;
     }
     let mut len = 0usize;
@@ -185,8 +186,6 @@ fn format_copy_text(caption: &str, text: &str, labels: &[String]) -> String {
 }
 
 struct SyncBrush(usize);
-unsafe impl Send for SyncBrush {}
-unsafe impl Sync for SyncBrush {}
 
 impl SyncBrush {
     fn get(&self) -> HBRUSH {
@@ -384,8 +383,8 @@ struct MsgBoxState {
     labels: Vec<String>,
     hicon: HICON,
     layout: MsgBoxLayout,
-    result: i32,
-    done: bool,
+    result: Cell<i32>,
+    done: Cell<bool>,
 }
 
 fn paint_palette(mode: ThemeMode) -> (HBRUSH, COLORREF, HBRUSH, HBRUSH) {
@@ -426,12 +425,16 @@ fn paint_colors(mode: ThemeMode) -> (COLORREF, COLORREF, COLORREF) {
     }
 }
 
-unsafe fn state_mut(hwnd: HWND) -> Option<&'static mut MsgBoxState> {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut MsgBoxState;
-    if ptr.is_null() {
+fn with_state<R>(hwnd: HWND, f: impl FnOnce(&MsgBoxState) -> R) -> Option<R> {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const MsgBoxState;
+    if ptr.is_null() || !ptr.is_aligned() {
         None
     } else {
-        Some(unsafe { &mut *ptr })
+        // SAFETY: `hwnd` stores `&state` from `show_message_box` for the dialog's lifetime,
+        // cleared in `WM_NCDESTROY` and before `show_message_box` returns or unwinds.
+        // Only shared `&MsgBoxState` references (with `Cell` for `result`/`done`) are created
+        // on the single owner thread, so re-entrant window messages cannot alias `&mut`.
+        Some(f(unsafe { &*ptr }))
     }
 }
 
@@ -443,7 +446,7 @@ unsafe extern "system" fn msgbox_wnd_proc(
 ) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = lp as *const CREATESTRUCTW;
-        if !cs.is_null() {
+        if !cs.is_null() && cs.is_aligned() {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
             }
@@ -461,7 +464,9 @@ unsafe extern "system" fn msgbox_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => {
-            if let Some(st) = unsafe { state_mut(hwnd) } {
+            if let Some((body_h, divider_y, divider_h)) = with_state(hwnd, |st| {
+                (st.layout.body_h, st.layout.divider_y, st.layout.divider_h)
+            }) {
                 let hdc = wp as windows_sys::Win32::Graphics::Gdi::HDC;
                 if !hdc.is_null() {
                     let mut rc = RECT::default();
@@ -471,17 +476,17 @@ unsafe extern "system" fn msgbox_wnd_proc(
                         left: 0,
                         top: 0,
                         right: rc.right,
-                        bottom: st.layout.body_h,
+                        bottom: body_h,
                     };
                     let div_rc = RECT {
                         left: 0,
-                        top: st.layout.divider_y,
+                        top: divider_y,
                         right: rc.right,
-                        bottom: st.layout.divider_y + st.layout.divider_h,
+                        bottom: divider_y + divider_h,
                     };
                     let footer_rc = RECT {
                         left: 0,
-                        top: st.layout.divider_y + st.layout.divider_h,
+                        top: divider_y + divider_h,
                         right: rc.right,
                         bottom: rc.bottom,
                     };
@@ -499,22 +504,22 @@ unsafe extern "system" fn msgbox_wnd_proc(
             let mut ps = windows_sys::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let hdc = unsafe { windows_sys::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps) };
             if !hdc.is_null() {
-                if let Some(st) = unsafe { state_mut(hwnd) } {
-                    if let (Some(icon_rc), hicon) = (st.layout.icon_rc, st.hicon) {
-                        if !hicon.is_null() {
-                            unsafe {
-                                DrawIconEx(
-                                    hdc,
-                                    icon_rc.x,
-                                    icon_rc.y,
-                                    hicon,
-                                    icon_rc.w,
-                                    icon_rc.h,
-                                    0,
-                                    ptr::null_mut(),
-                                    DI_NORMAL,
-                                );
-                            }
+                if let Some((Some(icon_rc), hicon)) =
+                    with_state(hwnd, |st| (st.layout.icon_rc, st.hicon))
+                {
+                    if !hicon.is_null() {
+                        unsafe {
+                            DrawIconEx(
+                                hdc,
+                                icon_rc.x,
+                                icon_rc.y,
+                                hicon,
+                                icon_rc.w,
+                                icon_rc.h,
+                                0,
+                                ptr::null_mut(),
+                                DI_NORMAL,
+                            );
                         }
                     }
                 }
@@ -554,29 +559,26 @@ unsafe extern "system" fn msgbox_wnd_proc(
             if notify != 0 {
                 return 0;
             }
-            if let Some(st) = unsafe { state_mut(hwnd) } {
+            with_state(hwnd, |st| {
                 if st.spec.buttons.contains(&id) {
-                    st.result = id;
-                    st.done = true;
-                    return 0;
+                    st.result.set(id);
+                    st.done.set(true);
+                } else if id == IDCANCEL
+                    && let Some(cancel_res) = st.spec.cancel_result
+                {
+                    st.result.set(cancel_res);
+                    st.done.set(true);
                 }
-                if id == IDCANCEL {
-                    if let Some(cancel_res) = st.spec.cancel_result {
-                        st.result = cancel_res;
-                        st.done = true;
-                    }
-                    return 0;
-                }
-            }
+            });
             0
         }
         WM_CLOSE => {
-            if let Some(st) = unsafe { state_mut(hwnd) } {
+            with_state(hwnd, |st| {
                 if let Some(cancel_res) = st.spec.cancel_result {
-                    st.result = cancel_res;
-                    st.done = true;
+                    st.result.set(cancel_res);
+                    st.done.set(true);
                 }
-            }
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -738,15 +740,15 @@ pub fn show_message_box(
     };
     let (win_x, win_y) = center_in_work_area(owner, work, win_w, win_h);
 
-    let mut state = MsgBoxState {
+    let state = MsgBoxState {
         spec,
         caption: caption.to_string(),
         text: text.to_string(),
         labels,
         hicon,
         layout: layout.clone(),
-        result: spec.cancel_result.unwrap_or(spec.buttons[spec.default_index]),
-        done: false,
+        result: Cell::new(spec.cancel_result.unwrap_or(spec.buttons[spec.default_index])),
+        done: Cell::new(false),
     };
 
     let owner_valid = !owner.is_null() && unsafe { IsWindow(owner) != 0 };
@@ -754,6 +756,40 @@ pub fn show_message_box(
     if owner_was_enabled {
         unsafe { EnableWindow(owner, 0) };
     }
+
+    // Declared after `state` so drop clears `GWLP_USERDATA` and destroys `hwnd` before `state` drops.
+    struct ModalWindowGuard {
+        hwnd: HWND,
+        owner: HWND,
+        owner_was_enabled: bool,
+        font: HFONT,
+    }
+    impl Drop for ModalWindowGuard {
+        fn drop(&mut self) {
+            // Re-enable owner before destroying the modal dialog so Windows keeps activation in-app.
+            if self.owner_was_enabled && unsafe { IsWindow(self.owner) != 0 } {
+                unsafe {
+                    EnableWindow(self.owner, 1);
+                    SetActiveWindow(self.owner);
+                }
+            }
+            if !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 } {
+                unsafe {
+                    SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                    DestroyWindow(self.hwnd);
+                }
+            }
+            if !self.font.is_null() {
+                unsafe { DeleteObject(self.font) };
+            }
+        }
+    }
+    let mut guard = ModalWindowGuard {
+        hwnd: ptr::null_mut(),
+        owner,
+        owner_was_enabled,
+        font,
+    };
 
     let cls = to_wide(MSGBOX_CLASS_NAME);
     let wcap = to_wide(caption);
@@ -770,20 +806,16 @@ pub fn show_message_box(
             if owner_valid { owner } else { ptr::null_mut() },
             ptr::null_mut(),
             instance(),
-            (&mut state as *mut MsgBoxState).cast::<c_void>(),
+            (&state as *const MsgBoxState).cast_mut().cast::<c_void>(),
         )
     };
     if hwnd.is_null() {
-        if owner_was_enabled {
-            unsafe { EnableWindow(owner, 1) };
-        }
-        if !font.is_null() {
-            unsafe { DeleteObject(font) };
-        }
+        drop(guard);
         let wt = to_wide(text);
         let wc = to_wide(caption);
         return unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(owner, wt.as_ptr(), wc.as_ptr(), flags) };
     }
+    guard.hwnd = hwnd;
 
     let static_cls = to_wide("STATIC");
     let wtext = to_wide(text);
@@ -881,7 +913,7 @@ pub fn show_message_box(
 
     let mut received_quit: Option<i32> = None;
     let mut msg = MSG::default();
-    while !state.done {
+    while !state.done.get() {
         let got = unsafe { GetMessageW(&mut msg, ptr::null_mut(), 0, 0) };
         if got <= 0 {
             if got == 0 {
@@ -904,23 +936,11 @@ pub fn show_message_box(
         }
     }
 
-    // Re-enable owner before destroying the modal dialog so Windows keeps activation in-app.
-    if owner_was_enabled && unsafe { IsWindow(owner) != 0 } {
-        unsafe {
-            EnableWindow(owner, 1);
-            SetActiveWindow(owner);
-        }
-    }
-    unsafe {
-        DestroyWindow(hwnd);
-        if !font.is_null() {
-            DeleteObject(font);
-        }
-    }
+    drop(guard);
     if let Some(code) = received_quit {
         unsafe { PostQuitMessage(code) };
     }
-    state.result
+    state.result.get()
 }
 
 #[cfg(test)]

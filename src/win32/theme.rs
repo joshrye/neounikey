@@ -20,7 +20,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_VCENTER, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, ExcludeClipRect,
     FillRect, FrameRect, GetStockObject, GetSysColor, GetTextExtentPoint32W, GetWindowDC, HBRUSH,
     HDC, HFONT, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID, PtInRect, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY,
+    RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGBQUAD, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY,
     SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{
@@ -111,8 +111,6 @@ impl ThemeMode {
 }
 
 struct SyncBrush(usize);
-unsafe impl Send for SyncBrush {}
-unsafe impl Sync for SyncBrush {}
 
 impl SyncBrush {
     fn get(&self) -> HBRUSH {
@@ -146,9 +144,6 @@ struct UxThemeFns {
     flush_menu_themes: Option<unsafe extern "system" fn()>,
 }
 
-unsafe impl Send for UxThemeFns {}
-unsafe impl Sync for UxThemeFns {}
-
 fn uxtheme() -> &'static UxThemeFns {
     static FNS: OnceLock<UxThemeFns> = OnceLock::new();
     FNS.get_or_init(|| {
@@ -174,18 +169,31 @@ fn uxtheme() -> &'static UxThemeFns {
                     flush_menu_themes: None,
                 };
             }
-            let by_ord = |ord: usize| -> Option<unsafe extern "system" fn() -> isize> {
-                GetProcAddress(dll, ord as *const u8)
+            type FarProc = unsafe extern "system" fn() -> isize;
+            let by_ord = |ord: usize| -> Option<FarProc> {
+                GetProcAddress(dll, ptr::without_provenance::<u8>(ord))
             };
+            // SAFETY: Undocumented uxtheme.dll ordinals gated by Windows 10 1809 (17763) and
+            // 1903 (18362) build checks above.
             let refresh_immersive_color_policy_state =
-                by_ord(104).map(|p| std::mem::transmute(p));
-            let allow_dark_mode_for_window = by_ord(133).map(|p| std::mem::transmute(p));
+                by_ord(104).map(|p| std::mem::transmute::<FarProc, unsafe extern "system" fn()>(p));
+            let allow_dark_mode_for_window = by_ord(133)
+                .map(|p| std::mem::transmute::<FarProc, unsafe extern "system" fn(HWND, u8) -> u8>(p));
             let (allow_dark_mode_for_app, set_preferred_app_mode) = if build >= 18362 {
-                (None, by_ord(135).map(|p| std::mem::transmute(p)))
+                (
+                    None,
+                    by_ord(135)
+                        .map(|p| std::mem::transmute::<FarProc, unsafe extern "system" fn(i32) -> i32>(p)),
+                )
             } else {
-                (by_ord(135).map(|p| std::mem::transmute(p)), None)
+                (
+                    by_ord(135)
+                        .map(|p| std::mem::transmute::<FarProc, unsafe extern "system" fn(u8) -> u8>(p)),
+                    None,
+                )
             };
-            let flush_menu_themes = by_ord(136).map(|p| std::mem::transmute(p));
+            let flush_menu_themes =
+                by_ord(136).map(|p| std::mem::transmute::<FarProc, unsafe extern "system" fn()>(p));
             UxThemeFns {
                 refresh_immersive_color_policy_state,
                 allow_dark_mode_for_window,
@@ -207,9 +215,9 @@ fn read_personalize_dark(value_name: &str) -> bool {
 }
 
 pub fn is_high_contrast() -> bool {
+    let mut hc = HIGHCONTRASTW::default();
+    hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
     unsafe {
-        let mut hc: HIGHCONTRASTW = std::mem::zeroed();
-        hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
         if SystemParametersInfoW(
             SPI_GETHIGHCONTRAST,
             hc.cbSize,
@@ -485,13 +493,17 @@ pub fn is_theme_change_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
     match msg {
         WM_THEMECHANGED | WM_SYSCOLORCHANGE => true,
         WM_SETTINGCHANGE => {
+            if wp == SPI_SETHIGHCONTRAST as WPARAM {
+                return true;
+            }
             if lp == 0 {
-                return wp == 0
-                    || wp == SPI_SETHIGHCONTRAST as WPARAM
-                    || wp == SPI_SETNONCLIENTMETRICS as WPARAM;
+                return wp == 0 || wp == SPI_SETNONCLIENTMETRICS as WPARAM;
+            }
+            let ptr = lp as *const u16;
+            if !ptr.is_aligned() {
+                return false;
             }
             let s = unsafe {
-                let ptr = lp as *const u16;
                 let mut len = 0usize;
                 while len < 64 && *ptr.add(len) != 0 {
                     len += 1;
@@ -499,7 +511,6 @@ pub fn is_theme_change_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
                 from_wide(std::slice::from_raw_parts(ptr, len))
             };
             s.eq_ignore_ascii_case("ImmersiveColorSet")
-                || wp == SPI_SETHIGHCONTRAST as WPARAM
         }
         _ => false,
     }
@@ -651,7 +662,7 @@ fn apply_child_theme(child: HWND, dark: bool) {
             }
         }
         unsafe {
-            let mut cbi: COMBOBOXINFO = std::mem::zeroed();
+            let mut cbi = COMBOBOXINFO::default();
             cbi.cbSize = std::mem::size_of::<COMBOBOXINFO>() as u32;
             if GetComboBoxInfo(child, &mut cbi) != 0 && !cbi.hwndList.is_null() {
                 allow_dark_mode_for_window(cbi.hwndList, dark);
@@ -1383,18 +1394,20 @@ fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
                     biClrUsed: 0,
                     biClrImportant: 0,
                 },
-                bmiColors: [std::mem::zeroed()],
+                bmiColors: [RGBQUAD::default()],
             };
             let mut bits: *mut c_void = ptr::null_mut();
             let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
             let mem_dc = CreateCompatibleDC(hdc);
-            if !hbmp.is_null() && !bits.is_null() && !mem_dc.is_null() {
-                let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
+            let px_ptr = bits.cast::<u32>();
+            let pixel_count = w.checked_mul(h).unwrap_or(0) as usize;
+            if !hbmp.is_null() && !px_ptr.is_null() && px_ptr.is_aligned() && pixel_count > 0 && !mem_dc.is_null() {
+                let pixels = std::slice::from_raw_parts_mut(px_ptr, pixel_count);
                 let radius = 3.5 * (dpi as f32 / 96.0);
                 fill_rounded_box_dib(pixels, w as usize, h as usize, radius, DARK_BG, border, fill);
 
                 let old_bmp = SelectObject(mem_dc, hbmp);
-                let mut cbi: COMBOBOXINFO = std::mem::zeroed();
+                let mut cbi = COMBOBOXINFO::default();
                 cbi.cbSize = std::mem::size_of::<COMBOBOXINFO>() as u32;
                 let has_cbi = GetComboBoxInfo(hwnd, &mut cbi) != 0;
 
@@ -1789,6 +1802,12 @@ mod tests {
             SPI_SETHIGHCONTRAST as WPARAM,
             0
         ));
+        assert!(is_theme_change_msg(
+            WM_SETTINGCHANGE,
+            SPI_SETHIGHCONTRAST as WPARAM,
+            1
+        ));
+        assert!(!is_theme_change_msg(WM_SETTINGCHANGE, 999, 1));
         assert!(!is_theme_change_msg(WM_SETTINGCHANGE, 999, 0));
     }
 

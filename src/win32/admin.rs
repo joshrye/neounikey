@@ -317,7 +317,7 @@ fn elevate_and_run(owner: HWND, cmd: AdminCommand) -> AdminOpResult {
     let wparams = to_wide(cmd.as_arg());
     let wdir = to_wide(&dir.to_string_lossy());
 
-    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    let mut sei = SHELLEXECUTEINFOW::default();
     sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.hwnd = owner;
@@ -397,7 +397,7 @@ fn current_user_sid() -> Result<String, String> {
             CloseHandle(token);
             return Err(format!("GetTokenInformation size query failed (error {err})."));
         }
-        let mut buf = vec![0u64; (needed as usize + 7) / 8];
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
         let ok = GetTokenInformation(
             token,
             TokenUser,
@@ -406,20 +406,33 @@ fn current_user_sid() -> Result<String, String> {
             &mut needed,
         );
         CloseHandle(token);
-        if ok == 0 {
+        if ok == 0 || (buf.len() * 8) < std::mem::size_of::<TOKEN_USER>() {
             return Err(format!("GetTokenInformation failed (error {}).", GetLastError()));
         }
-        let user = &*(buf.as_ptr().cast::<TOKEN_USER>());
+        let user_ptr = buf.as_ptr().cast::<TOKEN_USER>();
+        if !user_ptr.is_aligned() {
+            return Err("GetTokenInformation returned misaligned TOKEN_USER buffer.".into());
+        }
+        let user = &*user_ptr;
         let mut sid_str = ptr::null_mut();
         if ConvertSidToStringSidW(user.User.Sid, &mut sid_str) == 0 || sid_str.is_null() {
             return Err(format!("ConvertSidToStringSidW failed (error {}).", GetLastError()));
+        }
+        struct LocalFreeGuard(*mut u16);
+        impl Drop for LocalFreeGuard {
+            fn drop(&mut self) {
+                unsafe { LocalFree(self.0.cast()) };
+            }
+        }
+        let _free_sid = LocalFreeGuard(sid_str);
+        if !sid_str.is_aligned() {
+            return Err("ConvertSidToStringSidW returned misaligned string pointer.".into());
         }
         let mut len = 0usize;
         while *sid_str.add(len) != 0 {
             len += 1;
         }
         let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sid_str, len));
-        LocalFree(sid_str.cast());
         Ok(sid)
     }
 }
