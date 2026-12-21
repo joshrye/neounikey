@@ -32,17 +32,6 @@ impl InputMethodId {
             _ => return None,
         })
     }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Telex => "Telex",
-            Self::SimpleTelex => "Simple Telex",
-            Self::Vni => "VNI",
-            Self::Viqr => "VIQR",
-            Self::MicrosoftVi => "Microsoft",
-            Self::UserDefined => "User defined",
-        }
-    }
 }
 
 /// Ordered input methods shown in the UI combo box.
@@ -68,10 +57,6 @@ pub mod ev {
     pub const BOWL: i32 = 8;
     pub const D_MARK: i32 = 9;
     pub const TONE0: i32 = 10;
-    pub const TONE1: i32 = 11;
-    pub const TONE2: i32 = 12;
-    pub const TONE3: i32 = 13;
-    pub const TONE4: i32 = 14;
     pub const TONE5: i32 = 15;
     pub const TELEX_W: i32 = 16;
     pub const MAP_CHAR: i32 = 17;
@@ -258,23 +243,6 @@ impl InputProcessor {
             key_code: ch,
             tone: 0,
             active: 1,
-        }
-    }
-
-    /// Creates a synthetic control event (e.g. tone injection, matches `sub_140015230`).
-    pub fn control_event(ev_type: i32) -> UkKeyEvent {
-        let tone = if (ev::TONE0..=ev::TONE5).contains(&ev_type) {
-            ev_type - ev::TONE0
-        } else {
-            0
-        };
-        UkKeyEvent {
-            ev_type,
-            ch_type: ch_type::NON_VN,
-            vn_sym: -1,
-            key_code: ev_type,
-            tone,
-            active: 0,
         }
     }
 }

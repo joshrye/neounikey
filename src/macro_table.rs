@@ -32,16 +32,8 @@ impl MacroTable {
         Self { items: Vec::new() }
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.items.clear();
     }
 
     pub fn items(&self) -> &[MacroItem] {

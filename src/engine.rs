@@ -21,7 +21,6 @@ const MODERN_TONE_VSEQ_MASK: u64 = 0x100_0A00_0000; // oa/oe/uy sequences (bits 
 const VOWEL_AEO_MASK: u32 = 16_401; // A(0), E(4), O(14)
 const VOWEL_AEIOUY_MASK: u32 = 17_842_449; // A(0), E(4), I(8), O(14), U(20), Y(24)
 const UO_SECOND_VOWEL_MASK: u32 = 16_781_313; // o(97), ô(109), ơ(121) relative to 97
-const UO_SEQ_MASK: u32 = 10_485_763; // seq_id 43, 44, 64, 66 relative to 43
 
 #[inline]
 fn bit_test_u32(mask: u32, bit: i32) -> bool {
@@ -235,7 +234,6 @@ pub struct EngineOptions {
     pub free_marking: bool,
     pub modern_style: bool,
     pub macro_enabled: bool,
-    pub always_macro: bool,
     pub spell_check_enabled: bool,
     pub auto_non_vn_restore: bool,
     pub auto_upcase_macro: bool,
@@ -251,7 +249,6 @@ impl Default for EngineOptions {
             free_marking: true,
             modern_style: false,
             macro_enabled: false,
-            always_macro: false,
             spell_check_enabled: true,
             auto_non_vn_restore: true,
             auto_upcase_macro: true,
@@ -287,7 +284,6 @@ pub struct UkEngine {
     d_state: i32,
     escape_next: bool,
     macro_applied: bool,
-    reprocess_flag: bool,
     auto_restored: bool,
     restoring: bool,
     output_is_raw: bool,
@@ -318,7 +314,6 @@ impl UkEngine {
             d_state: 0,
             escape_next: false,
             macro_applied: false,
-            reprocess_flag: false,
             auto_restored: false,
             restoring: false,
             output_is_raw: false,
@@ -388,7 +383,6 @@ impl UkEngine {
         self.pending_backspaces = 0;
         self.last_change_pos = self.pos + 1;
         self.macro_applied = false;
-        self.reprocess_flag = false;
         self.auto_restored = false;
         self.output_is_raw = false;
         let mut out_bytes = Vec::new();
@@ -1330,8 +1324,7 @@ impl UkEngine {
         let old_tp = v_start + 1 + self.get_tone_pos(old_seq, v_idx == self.pos);
         let old_tone = self.buf[old_tp as usize].tone;
 
-        let special_uo = matches!(old_seq, 43 | 44 | 64 | 66)
-            && bit_test_u32(UO_SEQ_MASK, old_seq - 43);
+        let special_uo = matches!(old_seq, 43 | 44 | 64 | 66);
         let new_seq = if special_uo {
             lookup_vowel_seq(143, 109, vs.v[2])
         } else {
@@ -1424,7 +1417,6 @@ impl UkEngine {
         if undo {
             self.d_state = 0;
             self.append_event(e, out_bytes);
-            self.reprocess_flag = true;
         }
         true
     }
@@ -1548,7 +1540,6 @@ impl UkEngine {
         if undo {
             self.d_state = 0;
             self.append_event(e, out_bytes);
-            self.reprocess_flag = true;
         }
         true
     }
@@ -1662,7 +1653,6 @@ impl UkEngine {
         if undo {
             self.d_state = 0;
             self.append_event(e, out_bytes);
-            self.reprocess_flag = true;
         }
         true
     }
@@ -1705,7 +1695,6 @@ impl UkEngine {
                 self.buf[c1_pos].vn_sym = 41;
                 self.d_state = 0;
                 self.append_event(e, out_bytes);
-                self.reprocess_flag = true;
                 return true;
             }
         }
@@ -1729,7 +1718,6 @@ impl UkEngine {
                 self.buf[tp].tone = 0;
                 self.d_state = 0;
                 self.append_event(e, out_bytes);
-                self.reprocess_flag = true;
             } else {
                 self.buf[tp].tone = e.tone;
             }
@@ -1762,7 +1750,6 @@ impl UkEngine {
             self.buf[tp].tone = 0;
             self.d_state = 0;
             self.append_event(e, out_bytes);
-            self.reprocess_flag = true;
         } else {
             self.buf[tp].tone = e.tone;
         }
@@ -1900,7 +1887,6 @@ impl UkEngine {
             }
             self.append_event(*e, out_bytes);
             self.d_state = 0;
-            self.reprocess_flag = true;
             true
         } else {
             self.append_event(*e, out_bytes)

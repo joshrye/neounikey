@@ -77,7 +77,6 @@ struct HookState {
     cached_fg: HWND,
     cached_focus: HWND,
     fg_tid: u32,
-    fg_active: HWND,
     fg_is_autocomplete: bool,
     fg_is_gdk: bool,
 
@@ -125,7 +124,6 @@ impl HookState {
             cached_fg: ptr::null_mut(),
             cached_focus: ptr::null_mut(),
             fg_tid: 0,
-            fg_active: ptr::null_mut(),
             fg_is_autocomplete: false,
             fg_is_gdk: false,
             last_app_pid: 0,
@@ -155,7 +153,6 @@ impl HookState {
         self.engine.options.free_marking = pref.free_marking;
         self.engine.options.modern_style = pref.modern_style;
         self.engine.options.macro_enabled = pref.macro_enabled;
-        self.engine.options.always_macro = pref.always_macro;
         self.engine.options.spell_check_enabled = pref.spell_check_enabled;
         self.engine.options.auto_non_vn_restore = pref.auto_non_vn_restore;
         self.engine.options.auto_upcase_macro = pref.auto_upcase_macro;
@@ -244,7 +241,6 @@ static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static KBD_HOOK: AtomicUsize = AtomicUsize::new(0);
 static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
-static WIN_EVENT_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init_engine(hwnd_main: HWND, pref: &UserPref) {
     let fg_app = if pref.per_app_mode {
@@ -277,19 +273,6 @@ pub fn reload_user_keymap(path: &std::path::Path) {
     if let Ok(entries) = load_keymap_file(path) {
         st.engine.set_user_keymap(&entries);
     }
-}
-
-pub fn set_vietnamese_mode(enabled: bool) {
-    let fg_app = if state_lock().lock().unwrap().pref.per_app_mode {
-        resolve_foreground_app()
-    } else {
-        None
-    };
-    let mut st = state_lock().lock().unwrap();
-    st.pref.vietnamese = enabled;
-    st.engine.options.viet_mode = enabled;
-    st.engine.reset();
-    st.record_mode_for_target(fg_app, enabled, true);
 }
 
 pub fn toggle_vietnamese_mode() -> bool {
@@ -332,7 +315,6 @@ pub fn start_hooks() -> JoinHandle<()> {
         );
         KBD_HOOK.store(kbd as usize, Ordering::Release);
         MOUSE_HOOK.store(mouse as usize, Ordering::Release);
-        WIN_EVENT_HOOK.store(win_ev as usize, Ordering::Release);
 
         if kbd.is_null() {
             msg_box(ptr::null_mut(), "Failed to set up keyboard hook", "Error", MB_ICONERROR);
@@ -357,7 +339,6 @@ pub fn start_hooks() -> JoinHandle<()> {
         }
         KBD_HOOK.store(0, Ordering::Release);
         MOUSE_HOOK.store(0, Ordering::Release);
-        WIN_EVENT_HOOK.store(0, Ordering::Release);
         let st = state_lock().lock().unwrap();
         let _ = st.process_states.save(&default_process_state_path());
         HOOK_RUNNING.store(false, Ordering::SeqCst);
@@ -481,7 +462,6 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
             st.fg_tid = 0;
-            st.fg_active = ptr::null_mut();
             return;
         }
         let mut pid = 0u32;
@@ -490,7 +470,6 @@ fn refresh_foreground(st: &mut HookState) {
             st.cached_fg = fg;
             st.cached_focus = ptr::null_mut();
             st.fg_tid = 0;
-            st.fg_active = fg;
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
             return;
@@ -505,7 +484,6 @@ fn refresh_foreground(st: &mut HookState) {
         st.cached_fg = fg;
         st.cached_focus = focus;
         st.fg_tid = tid;
-        st.fg_active = if has_gui { gui.hwndActive } else { fg };
         st.fg_is_autocomplete = false;
         st.fg_is_gdk = false;
 
@@ -528,21 +506,6 @@ fn refresh_foreground(st: &mut HookState) {
             }
         }
     }
-}
-
-/// Checks whether the active foreground window is a UWP `Windows.UI.Core.CoreWindow`.
-pub fn is_foreground_core_window() -> bool {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.is_null() {
-        return false;
-    }
-    let mut cls = [0u8; 256];
-    let n = unsafe { GetClassNameA(fg, cls.as_mut_ptr(), 255) };
-    if n <= 0 {
-        return false;
-    }
-    let name = std::str::from_utf8(&cls[..n as usize]).unwrap_or("");
-    name == "Windows.UI.Core.CoreWindow"
 }
 
 struct KeyModifiersSnapshot {

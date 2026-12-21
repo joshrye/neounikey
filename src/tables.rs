@@ -7,7 +7,6 @@ pub const VN_SYM_COUNT: usize = 213;
 pub const VN_ALPHA_COUNT: usize = 186;
 pub const VOWEL_SEQ_COUNT: usize = 70;
 pub const CON_SEQ_COUNT: usize = 30;
-pub const NON_VN_CHAR_MARKER: i32 = 19;
 
 /// Single vowel sequence entry (`VowelSeq`, 52 bytes in UniKeyNT).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

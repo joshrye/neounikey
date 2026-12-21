@@ -370,12 +370,6 @@ pub fn convert_rtf(
                 i = j;
                 continue;
             }
-            if word == "plain" || word == "ldblquote" || word == "rdblquote" || word == "emdash" || word == "endash" {
-                flush_text(&mut text_buf, &mut dec, &mut enc, &mut out);
-                out.extend_from_slice(&input[i..j]);
-                i = j;
-                continue;
-            }
             flush_text(&mut text_buf, &mut dec, &mut enc, &mut out);
             out.extend_from_slice(&input[i..j]);
             i = j;

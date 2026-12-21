@@ -407,11 +407,10 @@ fn macro_unicode_entries_truncation_and_headerless_utf8() {
         }
     }
 
-    // Literal "dd" macro expands cleanly in off-mode with always_macro enabled.
+    // Literal "dd" macro expands cleanly in English mode with macro_enabled set.
     let mut e_off = new_telex();
     e_off.options.viet_mode = false;
     e_off.options.macro_enabled = true;
-    e_off.options.always_macro = true;
     e_off.macros = mt_reload;
     assert_eq!(type_seq(&mut e_off, "dd "), "literal dd ");
 
@@ -603,7 +602,6 @@ fn config_ini_roundtrip_and_parsing() {
         always_macro: true,
         spell_check_enabled: false,
         auto_non_vn_restore: false,
-        auto_update: false,
         notification: true,
         auto_upcase_macro: false,
         sound_on_switch: false,
@@ -611,12 +609,6 @@ fn config_ini_roundtrip_and_parsing() {
         auto_start: true,
         run_as_admin: false,
         dialog_expanded: true,
-        // Toolkit transient flags must not be persisted
-        conv_to_upper: true,
-        conv_to_lower: true,
-        conv_remove_tone: true,
-        conv_no_rich_text: true,
-        conv_min_font_set: true,
     };
 
     assert_eq!(
@@ -630,15 +622,7 @@ fn config_ini_roundtrip_and_parsing() {
 
     save_config_to_file(&tmp, &pref).expect("save config.ini");
     let reloaded = load_config_from_file(&tmp).expect("load config.ini");
-    let expected = UserPref {
-        conv_to_upper: false,
-        conv_to_lower: false,
-        conv_remove_tone: false,
-        conv_no_rich_text: false,
-        conv_min_font_set: false,
-        ..pref.clone()
-    };
-    assert_eq!(reloaded, expected);
+    assert_eq!(reloaded, pref);
 
     // Overwriting existing file replaces cleanly via atomic rename
     let def = UserPref::default();

@@ -76,14 +76,6 @@ impl CharsetId {
         )
     }
 
-    pub fn element_size(self) -> usize {
-        match self {
-            Self::Unicode | Self::UnicodeComp => 2,
-            Self::VnInternal => 4,
-            _ => 1,
-        }
-    }
-
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Unicode => "Unicode",
@@ -233,31 +225,17 @@ impl Default for ConvertOptions {
 /// Errors returned by conversion routines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConvertError {
-    InvalidCharset,
     InputOpenFailed,
     OutputOpenFailed,
     OutputWriteFailed,
-    InvalidState,
 }
 
 impl ConvertError {
-    pub fn code(self) -> i32 {
-        match self {
-            Self::InvalidCharset => 2,
-            Self::InputOpenFailed => 3,
-            Self::OutputOpenFailed => 4,
-            Self::OutputWriteFailed => 5,
-            Self::InvalidState => -1,
-        }
-    }
-
     pub fn message(self) -> &'static str {
         match self {
-            Self::InvalidCharset => "Invalid charset",
             Self::InputOpenFailed => "Error opening input file",
             Self::OutputOpenFailed => "Error opening output file",
             Self::OutputWriteFailed => "Error writing to output stream",
-            Self::InvalidState => "Unknown error",
         }
     }
 }
@@ -607,7 +585,6 @@ pub struct CharsetDecoder {
     // VIQR state
     viqr_no_esc: bool,
     viqr_in_url: bool,
-    viqr_after_non_vn: bool,
     viqr_after_tone: bool,
     viqr_matcher: MultiPatternMatcher,
     // UTF8+VIQR delegation
@@ -621,7 +598,6 @@ impl CharsetDecoder {
             opts,
             viqr_no_esc: true,
             viqr_in_url: false,
-            viqr_after_non_vn: false,
             viqr_after_tone: false,
             viqr_matcher: MultiPatternMatcher::new(),
             utf8_viqr_use_utf8: false,
@@ -889,7 +865,7 @@ impl CharsetDecoder {
             return Some(out);
         }
 
-        let mut out = if sym >= 256 {
+        let out = if sym >= 256 {
             let mut s = sym;
             if !self.viqr_in_url && *pos < input.len() {
                 let b2 = input[*pos];
@@ -906,19 +882,7 @@ impl CharsetDecoder {
                 }
                 let m2 = marks[b2 as usize];
                 let is_vowel = is_viqr_vowel_ascii(b);
-                let accept = if self.viqr_after_non_vn {
-                    if is_vowel
-                        && (matches!(m2, 2 | 4 | 8 | 10)
-                            || (m2 == 12 && matches!(upper, b'A' | b'E' | b'O'))
-                            || (m2 == 24 && upper == b'A')
-                            || (m2 == 26 && matches!(upper, b'O' | b'U')))
-                    {
-                        self.viqr_after_non_vn = false;
-                        true
-                    } else {
-                        false
-                    }
-                } else if is_vowel {
+                let accept = if is_vowel {
                     let tone_ok = (1..=10).contains(&m2)
                         && (!self.viqr_after_tone || (m2 != 6 && m2 != 10));
                     let roof_ok = m2 == 12 && matches!(upper, b'A' | b'E' | b'O');
@@ -960,13 +924,8 @@ impl CharsetDecoder {
         if out < 0x100 {
             self.viqr_no_esc = true;
             self.viqr_after_tone = false;
-            self.viqr_after_non_vn = false;
         } else {
             self.viqr_no_esc = false;
-        }
-        // Keep compiler happy if unused
-        if out == u32::MAX {
-            out = b as u32;
         }
         Some(out)
     }
@@ -1288,17 +1247,6 @@ pub fn encoded_len_of_internal(out_charset: CharsetId, ch: u32) -> usize {
     let mut tmp = Vec::with_capacity(8);
     enc.write_char(ch, &mut tmp);
     tmp.len()
-}
-
-/// Convenience helper: converts a UTF-8 `&str` into `out_charset` bytes.
-pub fn convert_utf8_to(out_charset: CharsetId, s: &str, opts: ConvertOptions) -> Vec<u8> {
-    convert_bytes(CharsetId::Utf8, out_charset, s.as_bytes(), opts)
-}
-
-/// Convenience helper: converts bytes from `in_charset` into a UTF-8 `String`.
-pub fn convert_to_utf8(in_charset: CharsetId, bytes: &[u8], opts: ConvertOptions) -> String {
-    let out = convert_bytes(in_charset, CharsetId::Utf8, bytes, opts);
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Converts a file atomically via a temp file in the destination directory.

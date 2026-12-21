@@ -149,7 +149,6 @@ pub mod icons {
     pub const SYNC: char = '\u{E895}';
     pub const HELP: char = '\u{E897}';
     pub const SWITCH: char = '\u{E8AB}';
-    pub const CHROME_CLOSE: char = '\u{E8BB}';
     pub const FOLDER_OPEN: char = '\u{E8E5}';
     pub const REPAIR: char = '\u{E90F}';
     pub const INFO: char = '\u{E946}';
@@ -778,7 +777,6 @@ mod tests {
             icons::SYNC,
             icons::HELP,
             icons::SWITCH,
-            icons::CHROME_CLOSE,
             icons::FOLDER_OPEN,
             icons::REPAIR,
             icons::INFO,

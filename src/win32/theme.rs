@@ -294,14 +294,6 @@ impl ButtonIconPalette {
     }
 }
 
-pub fn button_icon_color() -> COLORREF {
-    if is_dark_mode() {
-        DARK_TEXT
-    } else {
-        unsafe { GetSysColor(COLOR_BTNTEXT) }
-    }
-}
-
 fn button_icon_palette_for_mode(
     mode: ThemeMode,
     sys_btn_text: COLORREF,
@@ -1671,16 +1663,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn theme_override_and_icon_color_behave_consistently() {
+    fn theme_override_switches_modes_consistently() {
         set_theme_override_for_test(Some(ThemeMode::Dark));
         assert_eq!(current_mode(), ThemeMode::Dark);
         assert!(is_dark_mode());
-        assert_eq!(button_icon_color(), DARK_TEXT);
 
         set_theme_override_for_test(Some(ThemeMode::Light));
         assert_eq!(current_mode(), ThemeMode::Light);
         assert!(!is_dark_mode());
-        assert_eq!(button_icon_color(), unsafe { GetSysColor(COLOR_BTNTEXT) });
 
         set_theme_override_for_test(Some(ThemeMode::HighContrast));
         assert_eq!(current_mode(), ThemeMode::HighContrast);

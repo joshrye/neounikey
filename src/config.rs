@@ -281,7 +281,6 @@ pub struct UserPref {
     pub always_macro: bool,
     pub spell_check_enabled: bool,
     pub auto_non_vn_restore: bool,
-    pub auto_update: bool,
     pub notification: bool,
     pub auto_upcase_macro: bool,
     pub sound_on_switch: bool,
@@ -289,12 +288,6 @@ pub struct UserPref {
     pub auto_start: bool,
     pub run_as_admin: bool,
     pub dialog_expanded: bool,
-    // Toolkit transient flags
-    pub conv_to_upper: bool,
-    pub conv_to_lower: bool,
-    pub conv_remove_tone: bool,
-    pub conv_no_rich_text: bool,
-    pub conv_min_font_set: bool,
 }
 
 impl Default for UserPref {
@@ -316,7 +309,6 @@ impl Default for UserPref {
             always_macro: false,
             spell_check_enabled: true,
             auto_non_vn_restore: true,
-            auto_update: true,
             notification: false,
             auto_upcase_macro: true,
             sound_on_switch: true,
@@ -324,11 +316,6 @@ impl Default for UserPref {
             auto_start: false,
             run_as_admin: true,
             dialog_expanded: false,
-            conv_to_upper: false,
-            conv_to_lower: false,
-            conv_remove_tone: false,
-            conv_no_rich_text: false,
-            conv_min_font_set: false,
         }
     }
 }
@@ -364,7 +351,6 @@ impl UserPref {
              AlwaysMacro={}\r\n\
              SpellCheckEnabled={}\r\n\
              AutoNonVnRestore={}\r\n\
-             AutoUpdate={}\r\n\
              Notification={}\r\n\
              AutoUpcaseMacro={}\r\n\
              SoundOnSwitch={}\r\n\
@@ -388,7 +374,6 @@ impl UserPref {
             b(self.always_macro),
             b(self.spell_check_enabled),
             b(self.auto_non_vn_restore),
-            b(self.auto_update),
             b(self.notification),
             b(self.auto_upcase_macro),
             b(self.sound_on_switch),
@@ -500,11 +485,6 @@ impl UserPref {
                 "autononvnrestore" => {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.auto_non_vn_restore = v;
-                    }
-                }
-                "autoupdate" => {
-                    if let Some(v) = parse_ini_bool(val) {
-                        pref.auto_update = v;
                     }
                 }
                 "notification" => {
