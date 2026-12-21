@@ -413,33 +413,56 @@ pub fn refresh_system_theme() {
     }
 }
 
+fn popup_menu_theme_action(
+    high_contrast: bool,
+    sys_dark: bool,
+    app_dark: bool,
+    has_set_preferred_app_mode: bool,
+    has_allow_dark_mode_for_app: bool,
+) -> Option<(i32, bool)> {
+    if high_contrast || (!has_set_preferred_app_mode && !has_allow_dark_mode_for_app) {
+        return None;
+    }
+    if sys_dark != app_dark {
+        if sys_dark {
+            if has_set_preferred_app_mode {
+                Some((APP_MODE_FORCE_DARK, true))
+            } else {
+                // AllowDarkModeForApp(bool) cannot force dark menus when AppsUseLightTheme=1.
+                Some((APP_MODE_DEFAULT, false))
+            }
+        } else {
+            Some((APP_MODE_FORCE_LIGHT, false))
+        }
+    } else if sys_dark {
+        Some((APP_MODE_ALLOW_DARK, true))
+    } else {
+        Some((APP_MODE_DEFAULT, false))
+    }
+}
+
 /// Configures UxTheme for the system tray context menu to match `SystemUsesLightTheme`.
 /// Returns `true` when the popup menu will actually render with a dark background.
 pub fn prepare_popup_menu_theme() -> bool {
     let sys_dark = detect_system_dark();
     let app_dark = is_dark_mode();
     let ux = uxtheme();
-    let can_force = ux.set_preferred_app_mode.is_some() || ux.allow_dark_mode_for_app.is_some();
-    if is_high_contrast() || !can_force {
+    let Some((mode, dark_menu)) = popup_menu_theme_action(
+        is_high_contrast(),
+        sys_dark,
+        app_dark,
+        ux.set_preferred_app_mode.is_some(),
+        ux.allow_dark_mode_for_app.is_some(),
+    ) else {
         return false;
-    }
-    if sys_dark != app_dark {
-        set_preferred_app_mode(if sys_dark {
-            APP_MODE_FORCE_DARK
-        } else {
-            APP_MODE_FORCE_LIGHT
-        });
-    } else if sys_dark {
-        set_preferred_app_mode(APP_MODE_ALLOW_DARK);
-    } else {
-        set_preferred_app_mode(APP_MODE_DEFAULT);
-    }
+    };
+    set_preferred_app_mode(mode);
     unsafe {
         if let Some(f) = ux.flush_menu_themes {
             f();
         }
     }
-    sys_dark
+    dark_menu
 }
 
 /// Restores the process-wide app theme preference after a tray context menu closes.
@@ -1700,6 +1723,49 @@ mod tests {
             let live = button_icon_palette();
             assert_eq!(live.as_slice()[0], unsafe { GetSysColor(COLOR_BTNTEXT) });
         }
+    }
+
+    #[test]
+    fn popup_menu_theme_action_handles_1809_dark_system_light_app() {
+        // High contrast or missing uxtheme entry points skip theme switching.
+        assert_eq!(popup_menu_theme_action(true, true, true, true, false), None);
+        assert_eq!(popup_menu_theme_action(false, true, false, false, false), None);
+
+        // Windows 10 1903+ (SetPreferredAppMode available) can force either way.
+        assert_eq!(
+            popup_menu_theme_action(false, true, false, true, false),
+            Some((APP_MODE_FORCE_DARK, true))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, false, true, true, false),
+            Some((APP_MODE_FORCE_LIGHT, false))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, true, true, true, false),
+            Some((APP_MODE_ALLOW_DARK, true))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, false, false, true, false),
+            Some((APP_MODE_DEFAULT, false))
+        );
+
+        // Windows 10 1809 (AllowDarkModeForApp only) cannot force dark when app mode is light.
+        assert_eq!(
+            popup_menu_theme_action(false, true, false, false, true),
+            Some((APP_MODE_DEFAULT, false))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, false, true, false, true),
+            Some((APP_MODE_FORCE_LIGHT, false))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, true, true, false, true),
+            Some((APP_MODE_ALLOW_DARK, true))
+        );
+        assert_eq!(
+            popup_menu_theme_action(false, false, false, false, true),
+            Some((APP_MODE_DEFAULT, false))
+        );
     }
 
     #[test]
