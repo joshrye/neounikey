@@ -40,9 +40,9 @@ pub const WM_APP_SWITCH_NOTIFY: u32 = 0x046B;
 
 pub fn main_window_title(elevated: bool) -> &'static str {
     if elevated {
-        "NeoUnikey 4.6 RC2 (Admin)"
+        concat!("NeoUnikey ", env!("CARGO_PKG_VERSION"), " (Admin)")
     } else {
-        "NeoUnikey 4.6 RC2"
+        concat!("NeoUnikey ", env!("CARGO_PKG_VERSION"))
     }
 }
 
@@ -808,7 +808,13 @@ mod tests {
 
     #[test]
     fn main_window_title_appends_admin_when_elevated() {
-        assert_eq!(main_window_title(false), "NeoUnikey 4.6 RC2");
-        assert_eq!(main_window_title(true), "NeoUnikey 4.6 RC2 (Admin)");
+        assert_eq!(
+            main_window_title(false),
+            concat!("NeoUnikey ", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            main_window_title(true),
+            concat!("NeoUnikey ", env!("CARGO_PKG_VERSION"), " (Admin)")
+        );
     }
 }

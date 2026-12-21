@@ -2020,7 +2020,7 @@ pub fn show_about_dialog() {
     }
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyAboutDlg",
-        "About NeoUnikey (UniKey 4.6 RC2 rewrite)",
+        "About NeoUnikey",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         ABOUT_W,
         ABOUT_H,
