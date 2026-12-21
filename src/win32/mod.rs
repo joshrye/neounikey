@@ -17,9 +17,11 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, GetWindowTextLengthW, GetWindowTextW, HICON, ICONINFO, MESSAGEBOX_STYLE,
-    MessageBoxW, SetWindowTextW, WM_USER,
+    CreateIconIndirect, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, ICONINFO,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, MESSAGEBOX_STYLE, MessageBoxW,
+    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SetWindowTextW, WM_USER,
 };
 
 pub mod admin;
@@ -499,8 +501,61 @@ pub fn save_file_dialog(
     }
 }
 
+/// Resource ID of the embedded application icon (`RT_GROUP_ICON`).
+pub const IDI_APP_ICON: u16 = 1;
+
 pub fn instance() -> HINSTANCE {
     unsafe { GetModuleHandleW(ptr::null()) }
+}
+
+/// Loads a shared handle to the embedded application icon sized for the system DPI.
+/// Callers must not pass the returned handle to `DestroyIcon`.
+pub fn load_app_icon_shared(small: bool) -> HICON {
+    let (cx_metric, cy_metric) = if small {
+        (SM_CXSMICON, SM_CYSMICON)
+    } else {
+        (SM_CXICON, SM_CYICON)
+    };
+    unsafe {
+        let cx = GetSystemMetrics(cx_metric);
+        let cy = GetSystemMetrics(cy_metric);
+        LoadImageW(
+            instance(),
+            IDI_APP_ICON as usize as *const u16,
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_SHARED,
+        ) as HICON
+    }
+}
+
+/// Loads an owned handle to the embedded application icon sized for `dpi`.
+/// Callers must release non-null handles with `DestroyIcon`.
+pub fn load_app_icon_for_dpi(dpi: u32, small: bool) -> HICON {
+    let (cx_metric, cy_metric) = if small {
+        (SM_CXSMICON, SM_CYSMICON)
+    } else {
+        (SM_CXICON, SM_CYICON)
+    };
+    unsafe {
+        let (cx, cy) = if dpi == 0 {
+            (GetSystemMetrics(cx_metric), GetSystemMetrics(cy_metric))
+        } else {
+            (
+                GetSystemMetricsForDpi(cx_metric, dpi),
+                GetSystemMetricsForDpi(cy_metric, dpi),
+            )
+        };
+        LoadImageW(
+            instance(),
+            IDI_APP_ICON as usize as *const u16,
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
 }
 
 pub fn rgb(r: u8, g: u8, b: u8) -> COLORREF {

@@ -31,17 +31,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CBN_SELCHANGE, CBS_DROPDOWNLIST, CallWindowProcW, CreateWindowExW, DLGC_WANTALLKEYS,
     DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL, ES_CENTER,
-    GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HMENU, IDC_ARROW,
-    IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
-    LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW, IDYES,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG, PostMessageW,
-    RegisterClassExW, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_PASTE, WM_SETFONT, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
-    WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
+    LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW,
+    IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
+    PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CUT,
+    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_PASTE, WM_SETFONT,
+    WM_SETICON, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+    WS_CHILD, WS_EX_CLIENTEDGE, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use crate::charsets::{
@@ -61,8 +61,9 @@ use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
 use crate::win32::theme::{self, ThemeMode};
 use crate::win32::{
-    create_ui_font, get_window_text, icons, instance, main_window_title, msg_box, open_file_dialog,
-    render_glyph_icon, save_file_dialog, set_window_text, to_wide,
+    create_ui_font, get_window_text, icons, instance, load_app_icon_for_dpi, load_app_icon_shared,
+    main_window_title, msg_box, open_file_dialog, render_glyph_icon, save_file_dialog,
+    set_window_text, to_wide,
 };
 
 // Control IDs matching UniKeyNT resources
@@ -183,6 +184,8 @@ struct DialogCtx {
     ctrls: Vec<CtrlLayout>,
     btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
+    icon_big: HICON,
+    icon_small: HICON,
 }
 
 impl Default for DialogCtx {
@@ -196,6 +199,8 @@ impl Default for DialogCtx {
             ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
+            icon_big: ptr::null_mut(),
+            icon_small: ptr::null_mut(),
         }
     }
 }
@@ -342,12 +347,12 @@ fn register_class(name: &str, proc: WNDPROC) {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: instance(),
-        hIcon: ptr::null_mut(),
+        hIcon: load_app_icon_shared(false),
         hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
         hbrBackground: (COLOR_BTNFACE as usize + 1) as HBRUSH,
         lpszMenuName: ptr::null(),
         lpszClassName: wname.as_ptr(),
-        hIconSm: ptr::null_mut(),
+        hIconSm: load_app_icon_shared(true),
     };
     unsafe { RegisterClassExW(&wc) };
 }
@@ -526,6 +531,8 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
     let actual_dpi = window_dpi(hwnd);
     if actual_dpi != dpi {
         apply_dpi_to_dialog(hwnd, kind, actual_dpi, None);
+    } else {
+        apply_dialog_app_icons(hwnd, kind, actual_dpi);
     }
     let mode = theme::apply_dialog_theme(hwnd);
     {
@@ -533,6 +540,46 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
         dialog_ctx_mut(&mut ui, kind).theme_mode = mode;
     }
     unsafe { ShowWindow(hwnd, SW_SHOW) };
+}
+
+fn apply_dialog_app_icons(hwnd: HWND, kind: DialogKind, dpi: u32) {
+    let big = load_app_icon_for_dpi(dpi, false);
+    let small = load_app_icon_for_dpi(dpi, true);
+    let (apply, old_big, old_small) = {
+        let mut ui = ui_lock().lock().unwrap();
+        let ctx = dialog_ctx_mut(&mut ui, kind);
+        if ctx.dpi != dpi {
+            (false, big, small)
+        } else {
+            let prev_big = if !big.is_null() {
+                std::mem::replace(&mut ctx.icon_big, big)
+            } else {
+                ptr::null_mut()
+            };
+            let prev_small = if !small.is_null() {
+                std::mem::replace(&mut ctx.icon_small, small)
+            } else {
+                ptr::null_mut()
+            };
+            (true, prev_big, prev_small)
+        }
+    };
+    unsafe {
+        if apply {
+            if !big.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+            }
+            if !small.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small as LPARAM);
+            }
+        }
+        if !old_big.is_null() {
+            DestroyIcon(old_big);
+        }
+        if !old_small.is_null() {
+            DestroyIcon(old_small);
+        }
+    }
 }
 
 fn rebuild_dialog_icons(kind: DialogKind, palette: theme::ButtonIconPalette) {
@@ -711,6 +758,7 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
             }
         }
     }
+    apply_dialog_app_icons(hwnd, kind, new_dpi);
 }
 
 fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -725,7 +773,7 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 }
 
 fn destroy_dialog_ctx(kind: DialogKind) {
-    let (old_font, old_lists) = {
+    let (old_font, old_lists, old_big, old_small) = {
         let mut ui = ui_lock().lock().unwrap();
         if matches!(kind, DialogKind::Config) {
             ui.orig_hotkey_edit_proc = None;
@@ -736,14 +784,22 @@ fn destroy_dialog_ctx(kind: DialogKind) {
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
+        let prev_big = ctx.icon_big;
+        let prev_small = ctx.icon_small;
         *ctx = DialogCtx::default();
-        (prev_font, prev_lists)
+        (prev_font, prev_lists, prev_big, prev_small)
     };
     unsafe {
         for (_, himl) in old_lists {
             if himl != 0 {
                 ImageList_Destroy(himl);
             }
+        }
+        if !old_big.is_null() {
+            DestroyIcon(old_big);
+        }
+        if !old_small.is_null() {
+            DestroyIcon(old_small);
         }
         if !old_font.is_null() {
             DeleteObject(old_font);

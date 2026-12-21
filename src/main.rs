@@ -31,7 +31,8 @@ mod app {
     use neounikey::win32::tray;
     use neounikey::win32::{
         WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
-        WM_APP_SWITCH_NOTIFY, WM_APP_TRAY, instance, main_window_title, msg_box, to_wide,
+        WM_APP_SWITCH_NOTIFY, WM_APP_TRAY, instance, load_app_icon_shared, main_window_title,
+        msg_box, to_wide,
     };
 
     struct MainState {
@@ -318,12 +319,12 @@ mod app {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: instance(),
-            hIcon: ptr::null_mut(),
+            hIcon: load_app_icon_shared(false),
             hCursor: ptr::null_mut(),
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: cls.as_ptr(),
-            hIconSm: ptr::null_mut(),
+            hIconSm: load_app_icon_shared(true),
         };
         unsafe { RegisterClassExW(&wc) };
 
