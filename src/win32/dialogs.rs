@@ -12,7 +12,9 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, DeleteObject, HBRUSH, HFONT, InvalidateRect};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, COLOR_BTNFACE, DeleteObject, EndPaint, HBRUSH, HFONT, InvalidateRect, PAINTSTRUCT,
+};
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
     BCM_SETIMAGELIST, BST_CHECKED, BST_UNCHECKED, BUTTON_IMAGELIST, BUTTON_IMAGELIST_ALIGN_CENTER,
@@ -29,8 +31,9 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
     BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CallWindowProcW, CreateWindowExW, DLGC_WANTALLKEYS,
-    DefWindowProcW, DestroyIcon, DestroyWindow, ES_AUTOHSCROLL, ES_CENTER,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CallWindowProcW, CreateWindowExW, DI_NORMAL,
+    DLGC_WANTALLKEYS, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
+    ES_CENTER,
     GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
     LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW,
@@ -38,10 +41,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CUT,
-    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_PASTE, WM_SETFONT,
-    WM_SETICON, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC, WS_CAPTION,
-    WS_CHILD, WS_EX_CLIENTEDGE, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE, WM_KEYDOWN, WM_PAINT, WM_PASTE,
+    WM_SETFONT, WM_SETICON, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC,
+    WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::charsets::{
@@ -61,9 +64,9 @@ use crate::win32::clipboard::convert_clipboard;
 use crate::win32::hooks;
 use crate::win32::theme::{self, ThemeMode};
 use crate::win32::{
-    create_ui_font, get_window_text, icons, instance, load_app_icon_for_dpi, load_app_icon_shared,
-    main_window_title, msg_box, open_file_dialog, render_glyph_icon, save_file_dialog,
-    set_window_text, to_wide,
+    create_ui_font, get_window_text, icons, instance, load_app_icon_at_size, load_app_icon_for_dpi,
+    load_app_icon_shared, main_window_title, msg_box, open_file_dialog, render_glyph_icon,
+    save_file_dialog, set_window_text, to_wide,
 };
 
 // Control IDs matching UniKeyNT resources
@@ -154,6 +157,11 @@ const KEYMAP_W: i32 = 470;
 const KEYMAP_H: i32 = 430;
 const ABOUT_W: i32 = 410;
 const ABOUT_H: i32 = 240;
+const ABOUT_ICON_X: i32 = 18;
+const ABOUT_ICON_Y: i32 = 18;
+const ABOUT_ICON_SIZE: i32 = 40;
+const ABOUT_TEXT_X: i32 = ABOUT_ICON_X + ABOUT_ICON_SIZE + 12;
+const ABOUT_TEXT_W: i32 = ABOUT_W - ABOUT_TEXT_X - 18;
 
 #[derive(Clone, Copy)]
 enum DialogKind {
@@ -186,6 +194,7 @@ struct DialogCtx {
     icon_lists: Vec<(HWND, HIMAGELIST)>,
     icon_big: HICON,
     icon_small: HICON,
+    about_icon: HICON,
 }
 
 impl Default for DialogCtx {
@@ -201,6 +210,7 @@ impl Default for DialogCtx {
             icon_lists: Vec::new(),
             icon_big: ptr::null_mut(),
             icon_small: ptr::null_mut(),
+            about_icon: ptr::null_mut(),
         }
     }
 }
@@ -338,8 +348,13 @@ pub fn is_any_dialog_message(msg: &mut MSG) -> bool {
     false
 }
 
-fn register_class(name: &str, proc: WNDPROC) {
+fn register_class(name: &str, proc: WNDPROC, with_app_icon: bool) {
     let wname = to_wide(name);
+    let (h_icon, h_icon_sm) = if with_app_icon {
+        (load_app_icon_shared(false), load_app_icon_shared(true))
+    } else {
+        (ptr::null_mut(), ptr::null_mut())
+    };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: 0,
@@ -347,22 +362,22 @@ fn register_class(name: &str, proc: WNDPROC) {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: instance(),
-        hIcon: load_app_icon_shared(false),
+        hIcon: h_icon,
         hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
         hbrBackground: (COLOR_BTNFACE as usize + 1) as HBRUSH,
         lpszMenuName: ptr::null(),
         lpszClassName: wname.as_ptr(),
-        hIconSm: load_app_icon_shared(true),
+        hIconSm: h_icon_sm,
     };
     unsafe { RegisterClassExW(&wc) };
 }
 
 fn register_dialog_classes() {
-    register_class("NeoUnikeyConfigDlg", Some(config_wnd_proc));
-    register_class("NeoUnikeyToolkitDlg", Some(toolkit_wnd_proc));
-    register_class("NeoUnikeyMacroDlg", Some(macro_wnd_proc));
-    register_class("NeoUnikeyKeyMapDlg", Some(keymap_wnd_proc));
-    register_class("NeoUnikeyAboutDlg", Some(about_wnd_proc));
+    register_class("NeoUnikeyConfigDlg", Some(config_wnd_proc), true);
+    register_class("NeoUnikeyToolkitDlg", Some(toolkit_wnd_proc), true);
+    register_class("NeoUnikeyMacroDlg", Some(macro_wnd_proc), true);
+    register_class("NeoUnikeyKeyMapDlg", Some(keymap_wnd_proc), true);
+    register_class("NeoUnikeyAboutDlg", Some(about_wnd_proc), false);
 }
 
 fn center_window(w: i32, h: i32, dpi: u32) -> (i32, i32) {
@@ -375,18 +390,19 @@ fn create_dialog_window(
     cls_name: &str,
     title: &str,
     style: WINDOW_STYLE,
+    ex_style: WINDOW_EX_STYLE,
     client_w: i32,
     client_h: i32,
 ) -> (HWND, u32, HFONT) {
     let dpi = system_dpi();
     // Created hidden so dark-mode styling and DPI sizing apply before the first paint.
-    let (w, h) = window_size_for_client(style, 0, client_w, client_h, dpi);
+    let (w, h) = window_size_for_client(style, ex_style, client_w, client_h, dpi);
     let (x, y) = center_window(w, h, dpi);
     let cls = to_wide(cls_name);
     let title = to_wide(title);
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            ex_style,
             cls.as_ptr(),
             title.as_ptr(),
             style,
@@ -543,6 +559,24 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
 }
 
 fn apply_dialog_app_icons(hwnd: HWND, kind: DialogKind, dpi: u32) {
+    if matches!(kind, DialogKind::About) {
+        let body_icon = load_app_icon_at_size(scale_px(ABOUT_ICON_SIZE, dpi));
+        let old_body = {
+            let mut ui = ui_lock().lock().unwrap();
+            let ctx = dialog_ctx_mut(&mut ui, kind);
+            if ctx.dpi != dpi {
+                body_icon
+            } else if !body_icon.is_null() {
+                std::mem::replace(&mut ctx.about_icon, body_icon)
+            } else {
+                ptr::null_mut()
+            }
+        };
+        if !old_body.is_null() {
+            unsafe { DestroyIcon(old_body) };
+        }
+        return;
+    }
     let big = load_app_icon_for_dpi(dpi, false);
     let small = load_app_icon_for_dpi(dpi, true);
     let (apply, old_big, old_small) = {
@@ -773,7 +807,7 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 }
 
 fn destroy_dialog_ctx(kind: DialogKind) {
-    let (old_font, old_lists, old_big, old_small) = {
+    let (old_font, old_lists, old_big, old_small, old_about_icon) = {
         let mut ui = ui_lock().lock().unwrap();
         if matches!(kind, DialogKind::Config) {
             ui.orig_hotkey_edit_proc = None;
@@ -786,8 +820,9 @@ fn destroy_dialog_ctx(kind: DialogKind) {
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         let prev_big = ctx.icon_big;
         let prev_small = ctx.icon_small;
+        let prev_about_icon = ctx.about_icon;
         *ctx = DialogCtx::default();
-        (prev_font, prev_lists, prev_big, prev_small)
+        (prev_font, prev_lists, prev_big, prev_small, prev_about_icon)
     };
     unsafe {
         for (_, himl) in old_lists {
@@ -800,6 +835,9 @@ fn destroy_dialog_ctx(kind: DialogKind) {
         }
         if !old_small.is_null() {
             DestroyIcon(old_small);
+        }
+        if !old_about_icon.is_null() {
+            DestroyIcon(old_about_icon);
         }
         if !old_font.is_null() {
             DeleteObject(old_font);
@@ -1001,6 +1039,7 @@ pub fn show_config_dialog() {
         "NeoUnikeyConfigDlg",
         main_window_title(admin::is_elevated()),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        0,
         CONFIG_W,
         if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
     );
@@ -1437,6 +1476,7 @@ pub fn show_toolkit_dialog() {
         "NeoUnikeyToolkitDlg",
         "UniKey Toolkit",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        0,
         TOOLKIT_W,
         TOOLKIT_H,
     );
@@ -1664,6 +1704,7 @@ pub fn show_macro_dialog() {
         "NeoUnikeyMacroDlg",
         "Macro Definition",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        0,
         MACRO_W,
         MACRO_H,
     );
@@ -1843,6 +1884,7 @@ pub fn show_keymap_dialog() {
         "NeoUnikeyKeyMapDlg",
         "User-defined Input Method",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        0,
         KEYMAP_W,
         KEYMAP_H,
     );
@@ -2078,6 +2120,7 @@ pub fn show_about_dialog() {
         "NeoUnikeyAboutDlg",
         "About NeoUnikey",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        WS_EX_DLGMODALFRAME,
         ABOUT_W,
         ABOUT_H,
     );
@@ -2086,8 +2129,8 @@ pub fn show_about_dialog() {
     }
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
-        cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, 18, 18, 374, 20, 0);
-        cb.add("STATIC", "Bộ gõ tiếng Việt cho Windows", SS_LEFT, 0, 18, 38, 374, 20, 0);
+        cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, ABOUT_TEXT_X, 18, ABOUT_TEXT_W, 20, 0);
+        cb.add("STATIC", "Bộ gõ tiếng Việt cho Windows", SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
         cb.add("STATIC", "Viết lại từ UniKey 4.6 RC2.", SS_LEFT, 0, 18, 70, 374, 20, 0);
         cb.add("STATIC", "Dự án độc lập, không liên kết với UniKey.", SS_LEFT, 0, 18, 90, 374, 20, 0);
         cb.add("STATIC", "© 2026 Josh Matthew", SS_LEFT, 0, 18, 122, 374, 20, 0);
@@ -2108,6 +2151,34 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         return 0;
     }
     match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            if !hdc.is_null() {
+                let (dpi, hicon) = {
+                    let ui = ui_lock().lock().unwrap();
+                    (ui.about.dpi, ui.about.about_icon)
+                };
+                if !hicon.is_null() {
+                    let sz = scale_px(ABOUT_ICON_SIZE, dpi);
+                    unsafe {
+                        DrawIconEx(
+                            hdc,
+                            scale_px(ABOUT_ICON_X, dpi),
+                            scale_px(ABOUT_ICON_Y, dpi),
+                            hicon,
+                            sz,
+                            sz,
+                            0,
+                            ptr::null_mut(),
+                            DI_NORMAL,
+                        );
+                    }
+                }
+                unsafe { EndPaint(hwnd, &ps) };
+            }
+            return 0;
+        }
         WM_COMMAND if (wp & 0xFFFF) == IDC_CLOSE => {
             unsafe { DestroyWindow(hwnd) };
             return 0;

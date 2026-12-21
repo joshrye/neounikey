@@ -530,6 +530,22 @@ pub fn load_app_icon_shared(small: bool) -> HICON {
     }
 }
 
+/// Loads an owned handle to the embedded application icon sized to `size x size` pixels.
+/// Callers must release non-null handles with `DestroyIcon`.
+pub fn load_app_icon_at_size(size: i32) -> HICON {
+    let size = size.max(1);
+    unsafe {
+        LoadImageW(
+            instance(),
+            IDI_APP_ICON as usize as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        ) as HICON
+    }
+}
+
 /// Loads an owned handle to the embedded application icon sized for `dpi`.
 /// Callers must release non-null handles with `DestroyIcon`.
 pub fn load_app_icon_for_dpi(dpi: u32, small: bool) -> HICON {
