@@ -1259,6 +1259,24 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     ui.pref = pref;
 }
 
+fn prompt_admin_restart(hwnd: HWND, vi: bool) -> bool {
+    let prompt = if vi {
+        "NeoUnikey cần khởi động lại để chạy với quyền admin. Khởi động lại ngay?"
+    } else {
+        "NeoUnikey needs to restart to run as admin. Restart now?"
+    };
+    if msg_box(hwnd, prompt, "NeoUnikey", MB_YESNO | MB_ICONQUESTION) == IDYES {
+        let parent = ui_lock().lock().unwrap().hwnd_main_parent;
+        admin::request_relaunch_via_task();
+        unsafe { DestroyWindow(hwnd) };
+        if !parent.is_null() {
+            unsafe { PostMessageW(parent, WM_CLOSE, 0, 0) };
+        }
+        return true;
+    }
+    false
+}
+
 fn expand_button_state(expanded: bool, vi: bool) -> (&'static str, char) {
     if expanded {
         (if vi { "Thu nhỏ" } else { "Contract" }, icons::CHEVRON_UP)
@@ -1360,7 +1378,27 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 IDC_DEFAULT => {
                     let prev = hooks::get_pref_snapshot();
                     let mut def = UserPref::default();
-                    if prev.run_as_admin {
+                    let vi = prev.viet_gui;
+                    let mut need_restart_prompt = false;
+                    if def.run_as_admin && !prev.run_as_admin {
+                        match admin::enable_admin_task(hwnd) {
+                            AdminOpResult::Ok => {
+                                need_restart_prompt = !admin::is_elevated();
+                            }
+                            AdminOpResult::Cancelled => {
+                                def.run_as_admin = false;
+                            }
+                            AdminOpResult::Failed(e) => {
+                                def.run_as_admin = false;
+                                let prefix = if vi {
+                                    "Không thể cấu hình tác vụ admin trong Task Scheduler:"
+                                } else {
+                                    "Failed to configure admin task in Task Scheduler:"
+                                };
+                                msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
+                            }
+                        }
+                    } else if !def.run_as_admin && prev.run_as_admin {
                         match admin::disable_admin_task(hwnd) {
                             AdminOpResult::Ok => {}
                             AdminOpResult::Cancelled => {
@@ -1375,6 +1413,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     hooks::update_pref(&def);
                     save_config(&def);
                     ui_lock().lock().unwrap().pref = def;
+                    if need_restart_prompt && prompt_admin_restart(hwnd, vi) {
+                        return 0;
+                    }
                     unsafe { DestroyWindow(hwnd) };
                     show_config_dialog();
                     return 0;
@@ -1394,20 +1435,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     match res {
                         AdminOpResult::Ok => {
                             unsafe { apply_config_from_hwnd(hwnd) };
-                            if want && !admin::is_elevated() {
-                                let prompt = if vi {
-                                    "NeoUnikey cần khởi động lại để chạy với quyền admin. Khởi động lại ngay?"
-                                } else {
-                                    "NeoUnikey needs to restart to run as admin. Restart now?"
-                                };
-                                if msg_box(hwnd, prompt, "NeoUnikey", MB_YESNO | MB_ICONQUESTION) == IDYES {
-                                    let parent = ui_lock().lock().unwrap().hwnd_main_parent;
-                                    admin::request_relaunch_via_task();
-                                    unsafe { DestroyWindow(hwnd) };
-                                    if !parent.is_null() {
-                                        unsafe { PostMessageW(parent, WM_CLOSE, 0, 0) };
-                                    }
-                                }
+                            if want && !admin::is_elevated() && prompt_admin_restart(hwnd, vi) {
+                                return 0;
                             }
                         }
                         AdminOpResult::Cancelled => {

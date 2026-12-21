@@ -324,7 +324,7 @@ impl Default for UserPref {
             sound_on_switch: true,
             per_app_mode: false,
             auto_start: false,
-            run_as_admin: false,
+            run_as_admin: true,
             dialog_expanded: false,
             conv_to_upper: false,
             conv_to_lower: false,

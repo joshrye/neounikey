@@ -21,9 +21,11 @@ mod app {
     };
 
     use neounikey::charsets::{CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS};
-    use neounikey::config::{load_config, save_config};
+    use neounikey::config::{
+        default_config_path, load_config, save_config, save_config_to_file,
+    };
     use neounikey::input_method::InputMethodId;
-    use neounikey::win32::admin;
+    use neounikey::win32::admin::{self, AdminLaunchOutcome};
     use neounikey::win32::clipboard::convert_clipboard;
     use neounikey::win32::dialogs;
     use neounikey::win32::hooks;
@@ -307,9 +309,29 @@ mod app {
             return;
         }
 
-        let pref = load_config();
-        if pref.run_as_admin && admin::try_launch_task_for_current_exe() {
-            return;
+        let mut pref = load_config();
+        if pref.run_as_admin {
+            match admin::try_launch_task_for_current_exe() {
+                AdminLaunchOutcome::LaunchedTask => return,
+                AdminLaunchOutcome::FallbackToStandard { error } => {
+                    pref.run_as_admin = false;
+                    let _ = save_config_to_file(&default_config_path(), &pref);
+                    if let Some(e) = error {
+                        let prefix = if pref.viet_gui {
+                            "Không thể cấu hình tác vụ admin trong Task Scheduler. NeoUnikey sẽ chạy ở chế độ thường:"
+                        } else {
+                            "Failed to configure admin task in Task Scheduler. NeoUnikey will run without admin privileges:"
+                        };
+                        msg_box(
+                            ptr::null_mut(),
+                            &format!("{prefix}\n{e}"),
+                            "NeoUnikey",
+                            MB_ICONWARNING,
+                        );
+                    }
+                }
+                AdminLaunchOutcome::Continue => {}
+            }
         }
 
         let wc = WNDCLASSEXW {

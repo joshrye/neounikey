@@ -610,7 +610,7 @@ fn config_ini_roundtrip_and_parsing() {
         sound_on_switch: false,
         per_app_mode: true,
         auto_start: true,
-        run_as_admin: true,
+        run_as_admin: false,
         dialog_expanded: true,
         // Toolkit transient flags must not be persisted
         conv_to_upper: true,
@@ -643,6 +643,7 @@ fn config_ini_roundtrip_and_parsing() {
 
     // Overwriting existing file replaces cleanly via atomic rename
     let def = UserPref::default();
+    assert!(def.run_as_admin);
     assert!(!def.dialog_expanded);
     save_config_to_file(&tmp, &def).expect("overwrite config.ini");
     assert_eq!(load_config_from_file(&tmp).expect("reload default"), def);
@@ -668,6 +669,7 @@ fn config_ini_roundtrip_and_parsing() {
                malformed line without equals\n";
     let parsed = UserPref::from_ini(raw);
     assert!(parsed.show_dlg); // [Other] ignored, keeps default
+    assert!(parsed.run_as_admin); // omitted, keeps default
     assert!(!parsed.dialog_expanded); // [Other] ignored, defaults to contracted
     assert!(!parsed.vietnamese);
     assert!(parsed.modern_style);

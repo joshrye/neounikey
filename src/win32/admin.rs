@@ -74,6 +74,24 @@ pub enum AdminOpResult {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdminLaunchOutcome {
+    /// Proceed starting the current process normally.
+    Continue,
+    /// Elevated instance was started via Task Scheduler; caller should exit.
+    LaunchedTask,
+    /// First-time task setup was cancelled or failed; caller should persist `run_as_admin = false`.
+    FallbackToStandard { error: Option<String> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskState {
+    Missing,
+    MatchesCurrentExe,
+    DifferentExe,
+    Unknown,
+}
+
 pub fn request_relaunch_via_task() {
     allow_set_foreground_any();
     RELAUNCH_VIA_TASK.store(true, Ordering::SeqCst);
@@ -152,23 +170,38 @@ pub fn disable_admin_task(owner: HWND) -> AdminOpResult {
     elevate_and_run(owner, AdminCommand::Delete)
 }
 
-/// Attempts to hand off an un-elevated startup to the `\NeoUnikey` scheduled task.
+/// Ensures the `\NeoUnikey` scheduled task exists (registering it via UAC if missing)
+/// and attempts to hand off an un-elevated startup to the elevated task instance.
 ///
-/// Returns `true` if the task was successfully triggered (so the caller should exit).
 /// Skips relaunch when the task is readable and points to a different executable path.
-pub fn try_launch_task_for_current_exe() -> bool {
+pub fn try_launch_task_for_current_exe() -> AdminLaunchOutcome {
     if launched_from_task() || is_elevated() {
-        return false;
+        return AdminLaunchOutcome::Continue;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let exe_str = exe.to_string_lossy();
-        if let Some(task_cmd) = query_task_command() {
-            if !paths_equal_windows(&task_cmd, &exe_str) {
-                return false;
+    let exe_str = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    match query_task_state(exe_str.as_deref()) {
+        TaskState::MatchesCurrentExe => {
+            if run_task().is_ok() {
+                AdminLaunchOutcome::LaunchedTask
+            } else {
+                AdminLaunchOutcome::Continue
             }
         }
+        TaskState::Missing => match enable_admin_task(ptr::null_mut()) {
+            AdminOpResult::Ok => {
+                if run_task().is_ok() {
+                    AdminLaunchOutcome::LaunchedTask
+                } else {
+                    AdminLaunchOutcome::Continue
+                }
+            }
+            AdminOpResult::Cancelled => AdminLaunchOutcome::FallbackToStandard { error: None },
+            AdminOpResult::Failed(e) => AdminLaunchOutcome::FallbackToStandard { error: Some(e) },
+        },
+        TaskState::DifferentExe | TaskState::Unknown => AdminLaunchOutcome::Continue,
     }
-    run_task().is_ok()
 }
 
 /// Triggers the `\NeoUnikey` scheduled task via `schtasks.exe /Run`.
@@ -237,16 +270,35 @@ fn task_exists_elevated() -> bool {
         .unwrap_or(false)
 }
 
-fn query_task_command() -> Option<String> {
-    let out = schtasks_cmd()
+fn classify_task_query(
+    query_succeeded: bool,
+    stdout: &[u8],
+    current_exe: Option<&str>,
+) -> TaskState {
+    if !query_succeeded {
+        return TaskState::Missing;
+    }
+    let Some(xml) = decode_schtasks_xml(stdout) else {
+        return TaskState::Unknown;
+    };
+    let Some(task_cmd) = extract_xml_command(&xml) else {
+        return TaskState::Unknown;
+    };
+    match current_exe {
+        Some(exe) if paths_equal_windows(&task_cmd, exe) => TaskState::MatchesCurrentExe,
+        Some(_) => TaskState::DifferentExe,
+        None => TaskState::MatchesCurrentExe,
+    }
+}
+
+fn query_task_state(current_exe: Option<&str>) -> TaskState {
+    let Ok(out) = schtasks_cmd()
         .args(["/Query", "/TN", TASK_NAME, "/XML"])
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let xml = decode_schtasks_xml(&out.stdout)?;
-    extract_xml_command(&xml)
+    else {
+        return TaskState::Unknown;
+    };
+    classify_task_query(out.status.success(), &out.stdout, current_exe)
 }
 
 fn elevate_and_run(owner: HWND, cmd: AdminCommand) -> AdminOpResult {
@@ -599,6 +651,33 @@ mod tests {
             r"C:\Old\neounikey.exe",
             r"C:\New\neounikey.exe"
         ));
+    }
+
+    #[test]
+    fn classify_task_query_distinguishes_missing_matching_different_and_unknown() {
+        let xml = build_task_xml(
+            "S-1-5-21-1000-2000-3000-1001",
+            r"C:\Apps\NeoUnikey\neounikey.exe",
+            r"C:\Apps\NeoUnikey",
+        );
+        let encoded = encode_utf16le_with_bom(&xml);
+
+        assert_eq!(
+            classify_task_query(false, &[], Some(r"C:\Apps\NeoUnikey\neounikey.exe")),
+            TaskState::Missing
+        );
+        assert_eq!(
+            classify_task_query(true, &encoded, Some(r"c:/apps/neounikey/NEOUNIKEY.EXE")),
+            TaskState::MatchesCurrentExe
+        );
+        assert_eq!(
+            classify_task_query(true, &encoded, Some(r"C:\Other\neounikey.exe")),
+            TaskState::DifferentExe
+        );
+        assert_eq!(
+            classify_task_query(true, b"<Task />", Some(r"C:\Apps\NeoUnikey\neounikey.exe")),
+            TaskState::Unknown
+        );
     }
 
     #[test]
