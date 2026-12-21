@@ -55,14 +55,16 @@ struct HookState {
     // Active foreground window context
     cached_fg: HWND,
     cached_focus: HWND,
-    fg_pid: u32,
     fg_tid: u32,
     fg_focus: HWND,
     fg_active: HWND,
     fg_is_autocomplete: bool,
     fg_is_gdk: bool,
 
-    // Pending mode change flag for PerAppMode
+    // Last non-ignored foreground app for PerAppMode (so tray clicks target the real app)
+    last_app_pid: u32,
+    last_app_exe: String,
+    // Pending mode change flag for PerAppMode when no target app is known yet
     pending_per_app_save: bool,
 
     // Queued keystrokes typed during injection
@@ -102,7 +104,6 @@ impl HookState {
             fn_swallow_up: false,
             ctrl_was_pressed: false,
             shift_was_pressed: false,
-            fg_pid: 0,
             cached_fg: ptr::null_mut(),
             cached_focus: ptr::null_mut(),
             fg_tid: 0,
@@ -110,6 +111,8 @@ impl HookState {
             fg_active: ptr::null_mut(),
             fg_is_autocomplete: false,
             fg_is_gdk: false,
+            last_app_pid: 0,
+            last_app_exe: String::new(),
             pending_per_app_save: false,
             key_queue: VecDeque::new(),
             scan_back: 0,
@@ -153,8 +156,65 @@ impl HookState {
                 self.engine.set_input_method(im);
             }
         }
+        if !pref.per_app_mode {
+            self.last_app_pid = 0;
+            self.last_app_exe.clear();
+            self.pending_per_app_save = false;
+        }
         self.hotkey_tracker.reset();
         self.engine.reset();
+    }
+
+    fn record_mode_for_target(
+        &mut self,
+        fg_app: Option<(u32, String)>,
+        enabled: bool,
+        use_last_app: bool,
+    ) {
+        if !self.pref.per_app_mode {
+            return;
+        }
+        if let Some((pid, exe)) = fg_app {
+            self.last_app_pid = pid;
+            self.last_app_exe = exe.clone();
+            self.pending_per_app_save = false;
+            self.process_states.set_for_pid(pid, &exe, enabled);
+        } else if use_last_app && self.last_app_pid != 0 {
+            self.pending_per_app_save = false;
+            self.process_states
+                .set_for_pid(self.last_app_pid, &self.last_app_exe, enabled);
+        } else if use_last_app {
+            self.pending_per_app_save = true;
+        }
+    }
+
+    /// Updates per-app mode state for a non-ignored foreground app window.
+    /// Returns `true` if `vietnamese` mode changed and the tray icon should update silently.
+    fn handle_per_app_focus(&mut self, pid: u32, exe: &str) -> bool {
+        if !self.pref.per_app_mode {
+            return false;
+        }
+        self.last_app_pid = pid;
+        self.last_app_exe.clear();
+        self.last_app_exe.push_str(exe);
+        if self.pending_per_app_save {
+            self.pending_per_app_save = false;
+            let cur = self.pref.vietnamese;
+            self.process_states.set_for_pid(pid, exe, cur);
+            return false;
+        }
+        if let Some(target_mode) = self.process_states.get_for_pid(pid, exe) {
+            if target_mode != self.pref.vietnamese {
+                self.pref.vietnamese = target_mode;
+                self.engine.options.viet_mode = target_mode;
+                self.engine.reset();
+                return true;
+            }
+        } else {
+            let cur = self.pref.vietnamese;
+            self.process_states.set_for_pid(pid, exe, cur);
+        }
+        false
     }
 }
 
@@ -170,9 +230,18 @@ static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
 static WIN_EVENT_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init_engine(hwnd_main: HWND, pref: &UserPref) {
+    let fg_app = if pref.per_app_mode {
+        resolve_foreground_app()
+    } else {
+        None
+    };
     let mut st = state_lock().lock().unwrap();
     st.hwnd_main = hwnd_main;
     st.apply_pref(pref);
+    if let Some((pid, exe)) = fg_app {
+        st.last_app_pid = pid;
+        st.last_app_exe = exe;
+    }
     let _ = st.engine.macros.load_from_file(std::path::Path::new(&pref.macro_path));
 }
 
@@ -194,24 +263,30 @@ pub fn reload_user_keymap(path: &std::path::Path) {
 }
 
 pub fn set_vietnamese_mode(enabled: bool) {
+    let fg_app = if state_lock().lock().unwrap().pref.per_app_mode {
+        resolve_foreground_app()
+    } else {
+        None
+    };
     let mut st = state_lock().lock().unwrap();
     st.pref.vietnamese = enabled;
     st.engine.options.viet_mode = enabled;
     st.engine.reset();
-    if st.pref.per_app_mode && st.fg_pid == 0 {
-        st.pending_per_app_save = true;
-    }
+    st.record_mode_for_target(fg_app, enabled, true);
 }
 
 pub fn toggle_vietnamese_mode() -> bool {
+    let fg_app = if state_lock().lock().unwrap().pref.per_app_mode {
+        resolve_foreground_app()
+    } else {
+        None
+    };
     let mut st = state_lock().lock().unwrap();
     let new_mode = !st.pref.vietnamese;
     st.pref.vietnamese = new_mode;
     st.engine.options.viet_mode = new_mode;
     st.engine.reset();
-    if st.pref.per_app_mode && st.fg_pid == 0 {
-        st.pending_per_app_save = true;
-    }
+    st.record_mode_for_target(fg_app, new_mode, true);
     new_mode
 }
 
@@ -318,6 +393,65 @@ fn cache_pid_exe(st: &mut HookState, pid: u32, exe_upper: String) -> bool {
     is_quirk
 }
 
+const IGNORED_PER_APP_CLASSES: &[&[u8]] = &[
+    b"Shell_TrayWnd",
+    b"Shell_SecondaryTrayWnd",
+    b"NotifyIconOverflowWindow",
+    b"TopLevelWindowForOverflowXamlIsland",
+];
+
+fn is_ignored_per_app_class(class_name: &[u8]) -> bool {
+    IGNORED_PER_APP_CLASSES
+        .iter()
+        .any(|c| class_name.eq_ignore_ascii_case(c))
+}
+
+fn is_ignored_per_app_window(hwnd: HWND, pid: u32) -> bool {
+    if hwnd.is_null() || pid == 0 {
+        return true;
+    }
+    // Ignore NeoUnikey's own windows (hidden tray anchor for context menu, Config dialog, etc.).
+    if pid == std::process::id() {
+        return true;
+    }
+    let mut cls = [0u8; 64];
+    let n = unsafe { GetClassNameA(hwnd, cls.as_mut_ptr(), (cls.len() - 1) as i32) };
+    if n <= 0 {
+        return false;
+    }
+    is_ignored_per_app_class(&cls[..n as usize])
+}
+
+fn resolve_exe_for_pid(pid: u32) -> String {
+    let cached = state_lock()
+        .lock()
+        .unwrap()
+        .exe_cache
+        .get(&pid)
+        .map(|(e, _)| e.clone());
+    match cached {
+        Some(e) => e,
+        None => {
+            let e = query_exe_basename_upper(pid).unwrap_or_default();
+            let mut st = state_lock().lock().unwrap();
+            cache_pid_exe(&mut st, pid, e.clone());
+            e
+        }
+    }
+}
+
+fn resolve_foreground_app() -> Option<(u32, String)> {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut pid: DWORD = 0;
+    if fg.is_null() || unsafe { GetWindowThreadProcessId(fg, &mut pid) } == 0 || pid == 0 {
+        return None;
+    }
+    if is_ignored_per_app_window(fg, pid) {
+        return None;
+    }
+    Some((pid, resolve_exe_for_pid(pid)))
+}
+
 fn refresh_foreground(st: &mut HookState) {
     unsafe {
         let fg = GetForegroundWindow();
@@ -326,7 +460,6 @@ fn refresh_foreground(st: &mut HookState) {
             st.cached_focus = ptr::null_mut();
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
-            st.fg_pid = 0;
             st.fg_tid = 0;
             st.fg_focus = ptr::null_mut();
             st.fg_active = ptr::null_mut();
@@ -337,7 +470,6 @@ fn refresh_foreground(st: &mut HookState) {
         if tid == 0 {
             st.cached_fg = fg;
             st.cached_focus = ptr::null_mut();
-            st.fg_pid = pid;
             st.fg_tid = 0;
             st.fg_focus = fg;
             st.fg_active = fg;
@@ -353,7 +485,6 @@ fn refresh_foreground(st: &mut HookState) {
         }
         st.cached_fg = fg;
         st.cached_focus = focus;
-        st.fg_pid = pid;
         st.fg_tid = tid;
         st.fg_focus = focus;
         st.fg_active = if has_gui { gui.hwndActive } else { fg };
@@ -1046,21 +1177,9 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
     }
 
     if let Some(new_mode) = pending_per_app_toggle {
-        let fg = unsafe { GetForegroundWindow() };
-        let mut pid: DWORD = 0;
-        if !fg.is_null() && unsafe { GetWindowThreadProcessId(fg, &mut pid) } != 0 && pid != 0 {
-            let cached = state_lock().lock().unwrap().exe_cache.get(&pid).map(|(e, _)| e.clone());
-            let exe = match cached {
-                Some(e) => e,
-                None => {
-                    let e = query_exe_basename_upper(pid).unwrap_or_default();
-                    let mut st = state_lock().lock().unwrap();
-                    cache_pid_exe(&mut st, pid, e.clone());
-                    e
-                }
-            };
+        if let Some(fg_app) = resolve_foreground_app() {
             let mut st = state_lock().lock().unwrap();
-            st.process_states.set_for_pid(pid, &exe, new_mode);
+            st.record_mode_for_target(Some(fg_app), new_mode, false);
         }
     }
     if let Some((hwnd, msg, wp)) = post_msg {
@@ -1104,7 +1223,7 @@ unsafe extern "system" fn win_event_proc(
     if !fg.is_null() {
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
     }
-    let (per_app, cached_exe) = {
+    let per_app = {
         let Ok(mut st) = state_lock().lock() else {
             return;
         };
@@ -1113,42 +1232,19 @@ unsafe extern "system" fn win_event_proc(
         if !st.pref.per_app_mode || fg.is_null() || pid == 0 {
             return;
         }
-        (
-            st.pref.per_app_mode,
-            st.exe_cache.get(&pid).map(|(e, _)| e.clone()),
-        )
+        st.pref.per_app_mode
     };
-    if !per_app {
+    if !per_app || is_ignored_per_app_window(fg, pid) {
         return;
     }
-    let exe = match cached_exe {
-        Some(e) => e,
-        None => query_exe_basename_upper(pid).unwrap_or_default(),
-    };
+    let exe = resolve_exe_for_pid(pid);
     let mut notify: Option<HWND> = None;
     {
         let Ok(mut st) = state_lock().lock() else {
             return;
         };
-        if !st.exe_cache.contains_key(&pid) {
-            cache_pid_exe(&mut st, pid, exe.clone());
-        }
-        if st.pending_per_app_save {
-            st.pending_per_app_save = false;
-            let cur = st.pref.vietnamese;
-            st.process_states.set_for_pid(pid, &exe, cur);
-            return;
-        }
-        if let Some(target_mode) = st.process_states.get_for_pid(pid, &exe) {
-            if target_mode != st.pref.vietnamese {
-                st.pref.vietnamese = target_mode;
-                st.engine.options.viet_mode = target_mode;
-                st.engine.reset();
-                notify = Some(st.hwnd_main);
-            }
-        } else {
-            let cur = st.pref.vietnamese;
-            st.process_states.set_for_pid(pid, &exe, cur);
+        if st.handle_per_app_focus(pid, &exe) {
+            notify = Some(st.hwnd_main);
         }
     }
     if let Some(hwnd) = notify {
@@ -1156,5 +1252,111 @@ unsafe extern "system" fn win_event_proc(
             // wParam = 1 suppresses switch sound for automatic per-app window switches.
             unsafe { PostMessageW(hwnd, WM_APP_SWITCH_NOTIFY, 1, 0) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new_per_app_state() -> HookState {
+        let mut st = HookState::new();
+        st.process_states = ProcessStateStore::new();
+        st.pref.per_app_mode = true;
+        st.pref.vietnamese = true;
+        st.engine.options.viet_mode = true;
+        st
+    }
+
+    #[test]
+    fn ignores_taskbar_and_tray_overflow_classes_only() {
+        for cls in [
+            b"Shell_TrayWnd".as_slice(),
+            b"Shell_SecondaryTrayWnd",
+            b"NotifyIconOverflowWindow",
+            b"TopLevelWindowForOverflowXamlIsland",
+            b"shell_traywnd",
+        ] {
+            assert!(is_ignored_per_app_class(cls), "expected ignored: {:?}", std::str::from_utf8(cls));
+        }
+        for cls in [
+            b"CabinetWClass".as_slice(),
+            b"Progman",
+            b"WorkerW",
+            b"Notepad",
+            b"Chrome_WidgetWin_1",
+            b"Windows.UI.Core.CoreWindow",
+        ] {
+            assert!(!is_ignored_per_app_class(cls), "expected tracked: {:?}", std::str::from_utf8(cls));
+        }
+    }
+
+    #[test]
+    fn tray_click_toggles_last_app_without_touching_explorer() {
+        let mut st = new_per_app_state();
+        st.process_states.set_for_pid(10, "EXPLORER.EXE", false);
+        st.process_states.set_for_pid(20, "T3 CODE (BETA).EXE", true);
+
+        // User focuses T3 Code, then opens tray overflow / clicks tray (fg_app = None).
+        assert!(!st.handle_per_app_focus(20, "T3 CODE (BETA).EXE"));
+        assert!(st.pref.vietnamese);
+
+        // Single tray click toggles V -> E and records E on T3 Code, not Explorer.
+        st.pref.vietnamese = false;
+        st.engine.options.viet_mode = false;
+        st.record_mode_for_target(None, false, true);
+        assert!(!st.pending_per_app_save);
+        assert_eq!(st.process_states.get_for_pid(20, "T3 CODE (BETA).EXE"), Some(false));
+        assert_eq!(st.process_states.get_for_pid(10, "EXPLORER.EXE"), Some(false));
+
+        // Returning to T3 Code keeps E (does not snap back to V).
+        assert!(!st.handle_per_app_focus(20, "T3 CODE (BETA).EXE"));
+        assert!(!st.pref.vietnamese);
+
+        // Same when Explorer happens to be V: tray click still targets T3 Code only.
+        st.process_states.set_for_pid(10, "EXPLORER.EXE", true);
+        st.pref.vietnamese = true;
+        st.record_mode_for_target(None, true, true);
+        assert_eq!(st.process_states.get_for_pid(20, "T3 CODE (BETA).EXE"), Some(true));
+        assert_eq!(st.process_states.get_for_pid(10, "EXPLORER.EXE"), Some(true));
+
+        // Double-click (two toggles while fg_app = None) leaves T3 Code unchanged.
+        st.pref.vietnamese = false;
+        st.record_mode_for_target(None, false, true);
+        st.pref.vietnamese = true;
+        st.record_mode_for_target(None, true, true);
+        assert_eq!(st.process_states.get_for_pid(20, "T3 CODE (BETA).EXE"), Some(true));
+        assert!(!st.pending_per_app_save);
+    }
+
+    #[test]
+    fn tray_click_before_any_app_focus_defers_to_next_real_app() {
+        let mut st = new_per_app_state();
+        st.pref.vietnamese = false;
+        st.record_mode_for_target(None, false, true);
+        assert!(st.pending_per_app_save);
+
+        assert!(!st.handle_per_app_focus(42, "NOTEPAD.EXE"));
+        assert!(!st.pending_per_app_save);
+        assert_eq!(st.process_states.get_for_pid(42, "NOTEPAD.EXE"), Some(false));
+    }
+
+    #[test]
+    fn hotkey_on_ignored_window_and_disabling_per_app_mode_do_not_corrupt_state() {
+        let mut st = new_per_app_state();
+        st.handle_per_app_focus(20, "CODE.EXE");
+        st.record_mode_for_target(None, false, false);
+        assert_eq!(st.process_states.get_for_pid(20, "CODE.EXE"), Some(true));
+        assert!(!st.pending_per_app_save);
+
+        let mut st2 = new_per_app_state();
+        st2.record_mode_for_target(None, false, true);
+        assert!(st2.pending_per_app_save);
+        let mut off_pref = st2.pref.clone();
+        off_pref.per_app_mode = false;
+        st2.apply_pref(&off_pref);
+        assert!(!st2.pending_per_app_save);
+        assert_eq!(st2.last_app_pid, 0);
+        assert!(st2.last_app_exe.is_empty());
     }
 }
