@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use neounikey::charsets::{
     CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, convert_bytes, convert_file,
     decode_to_internal, encode_internal_slice, swap_charset_indices,
@@ -258,28 +256,59 @@ fn vni_and_viqr_and_msvi() {
 }
 
 #[test]
-fn user_defined_keymap_from_repo_root() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("keymap.txt");
-    let entries = load_keymap_file(&path).expect("load keymap.txt");
-    assert!(!entries.is_empty());
+fn user_defined_nonstandard_keymap() {
+    let weird_map = "\
+; Non-standard keymap for testing (intentionally unrelated to Telex/VNI)
+Q = Tone0
+! = Tone1
+@ = Tone2
+# = Tone3
+$ = Tone4
+% = Tone5
+7 = Hook-Bowl
+8 = Roof-A
+9 = Roof-E
+0 = Roof-O
+~ = D-Mark
+";
+    let tmp = std::env::temp_dir().join("neounikey_test_keymap.txt");
+    std::fs::write(&tmp, weird_map).expect("write weird keymap");
+    let entries = load_keymap_file(&tmp).expect("load weird keymap");
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(entries.len(), 11);
+    assert_eq!(entries, parse_keymap_str(weird_map));
 
     let mut e = UkEngine::new();
     e.set_user_keymap(&entries);
-    assert_eq!(type_seq(&mut e, "tieengs"), "tiếng");
+
+    // Non-standard bindings produce Vietnamese output
+    assert_eq!(type_seq(&mut e, "tie9ng!"), "tiếng");
     e.reset();
-    assert_eq!(type_seq(&mut e, "ddi"), "đi");
+    assert_eq!(type_seq(&mut e, "d~i"), "đi");
     e.reset();
-    assert_eq!(type_seq(&mut e, "duowng"), "dương");
+    assert_eq!(type_seq(&mut e, "du7o7ng"), "dương");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "a8n#"), "ẩn");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "go0%"), "gộ");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ta@q"), "ta");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ma$"), "mã");
+
+    // Standard Telex sequences are not transformed
+    e.reset();
+    assert_eq!(type_seq(&mut e, "tieengs"), "tieengs");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "ddi"), "ddi");
+    e.reset();
+    assert_eq!(type_seq(&mut e, "duowng"), "duowng");
 
     // Round-trip save/load
-    let tmp = std::env::temp_dir().join("neounikey_test_keymap.txt");
     save_keymap_file(&tmp, &entries).expect("save keymap");
     let reloaded = load_keymap_file(&tmp).expect("reload keymap");
     let _ = std::fs::remove_file(&tmp);
     assert_eq!(entries, reloaded);
-
-    let parsed = parse_keymap_str("Z = Tone0\nS = Tone1\n");
-    assert_eq!(parsed.len(), 2);
 }
 
 #[test]
