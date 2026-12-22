@@ -11,7 +11,7 @@ use crate::input_method::InputMethodId;
 pub const CONFIG_FILE_NAME: &str = "config.ini";
 const CONFIG_SECTION: &str = "NeoUnikey";
 pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const RUN_VALUE_NAME: &str = "UniKey";
+pub const RUN_VALUE_NAME: &str = "NeoUnikey";
 
 /// Configurable E/V switching hotkey (`Ctrl`/`Shift`/`Alt`/`Win` + optional key).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
