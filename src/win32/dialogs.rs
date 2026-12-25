@@ -1959,6 +1959,7 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     pref.out_conv_charset = d as i32;
                     pref.clipboard_convert = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
                     hooks::update_pref(&pref);
+                    sync_pref(&pref);
                     save_config(&pref);
 
                     let err_cap = if vi { "Lỗi" } else { "Error" };
