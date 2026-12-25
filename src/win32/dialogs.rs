@@ -1671,6 +1671,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     hooks::update_pref(&def);
                     save_config(&def);
                     ui_lock().lock().unwrap().pref = def.clone();
+                    reset_toolkit_dialog(&def);
                     reset_quirk_editor(&def.quirk_processes);
                     reset_macro_editor(def.auto_upcase_macro);
                     if need_restart_prompt && prompt_admin_restart(hwnd, vi) {
@@ -1818,13 +1819,43 @@ pub fn show_toolkit_dialog() {
         cb.add_with_icon_tr("BUTTON", "Chuyển mã", "Convert", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
         cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
 
-        let file_en = i32::from(!pref.clipboard_convert);
-        for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
-            EnableWindow(get_dlg_item(hwnd, cid), file_en);
-        }
+        set_toolkit_file_controls_enabled(hwnd, !pref.clipboard_convert);
     }
     ui_lock().lock().unwrap().tk_swap_to_composite = false;
     finalize_dialog(hwnd, DialogKind::Toolkit, cb);
+}
+
+unsafe fn set_toolkit_file_controls_enabled(hwnd: HWND, enabled: bool) {
+    let en = i32::from(enabled);
+    for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
+        unsafe { EnableWindow(get_dlg_item(hwnd, cid), en) };
+    }
+}
+
+fn reset_toolkit_dialog(pref: &UserPref) {
+    let toolkit_hwnd = {
+        let mut ui = ui_lock().lock().unwrap();
+        ui.tk_swap_to_composite = false;
+        ui.toolkit.hwnd
+    };
+    if !toolkit_hwnd.is_null() && unsafe { IsWindow(toolkit_hwnd) != 0 } {
+        unsafe {
+            SendMessageW(
+                get_dlg_item(toolkit_hwnd, IDC_TK_SRC),
+                CB_SETCURSEL,
+                pref.in_conv_charset.max(0) as usize,
+                0,
+            );
+            SendMessageW(
+                get_dlg_item(toolkit_hwnd, IDC_TK_DST),
+                CB_SETCURSEL,
+                pref.out_conv_charset.max(0) as usize,
+                0,
+            );
+            set_chk(toolkit_hwnd, IDC_TK_CLIP, pref.clipboard_convert);
+            set_toolkit_file_controls_enabled(toolkit_hwnd, !pref.clipboard_convert);
+        }
+    }
 }
 
 unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1847,10 +1878,7 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                 }
                 IDC_TK_CLIP => {
                     let clip = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
-                    let en = i32::from(!clip);
-                    for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
-                        unsafe { EnableWindow(get_dlg_item(hwnd, cid), en) };
-                    }
+                    unsafe { set_toolkit_file_controls_enabled(hwnd, !clip) };
                     return 0;
                 }
                 IDC_TK_UPPER => {
@@ -2002,20 +2030,22 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
 // ============================================================================
 
 pub fn show_macro_dialog() {
-    let (existing, pref) = {
-        let mut ui = ui_lock().lock().unwrap();
-        let mut mt = MacroTable::new();
-        let _ = mt.load_from_file(&default_macro_path());
-        ui.macro_edit = mt;
-        (ui.macro_dlg.hwnd, ui.pref.clone())
-    };
+    let existing = ui_lock().lock().unwrap().macro_dlg.hwnd;
     if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
         unsafe {
             ShowWindow(existing, SW_SHOW);
             SetForegroundWindow(existing);
+            BringWindowToTop(existing);
         }
         return;
     }
+    let mut mt = MacroTable::new();
+    let _ = mt.load_from_file(&default_macro_path());
+    let pref = {
+        let mut ui = ui_lock().lock().unwrap();
+        ui.macro_edit = mt;
+        ui.pref.clone()
+    };
     let vi = pref.viet_gui;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyMacroDlg",
@@ -2467,8 +2497,7 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     return 0;
                 }
                 IDC_QK_DEFAULT => {
-                    ui_lock().lock().unwrap().quirk_edit = default_quirk_processes();
-                    unsafe { refresh_quirk_list(hwnd) };
+                    reset_quirk_editor(&default_quirk_processes());
                     return 0;
                 }
                 IDC_QK_LIST if notif == LBN_SELCHANGE => {
@@ -2522,20 +2551,18 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 // ============================================================================
 
 pub fn show_keymap_dialog() {
-    let existing = {
-        let mut ui = ui_lock().lock().unwrap();
-        let entries = load_keymap_file(&default_keymap_path())
-            .unwrap_or_else(|_| builtin_keymap_entries(InputMethodId::Telex));
-        ui.keymap_edit = entries;
-        ui.keymap.hwnd
-    };
+    let existing = ui_lock().lock().unwrap().keymap.hwnd;
     if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
         unsafe {
             ShowWindow(existing, SW_SHOW);
             SetForegroundWindow(existing);
+            BringWindowToTop(existing);
         }
         return;
     }
+    let entries = load_keymap_file(&default_keymap_path())
+        .unwrap_or_else(|_| builtin_keymap_entries(InputMethodId::Telex));
+    ui_lock().lock().unwrap().keymap_edit = entries;
     let vi = ui_vi();
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyKeyMapDlg",
@@ -2880,21 +2907,34 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 mod tests {
     use super::{
         BS_AUTOCHECKBOX, DLGC_WANTMESSAGE, DialogKind, ENTER_ADD_SUBCLASS_ID, ES_AUTOHSCROLL,
-        HMENU, IDC_MC_ADD, IDC_MC_AUTOUP, IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_EDIT,
-        IDC_QK_LIST, LPARAM, LRESULT, MSG, VK_RETURN, VK_TAB, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
-        WM_GETDLGCODE, WM_KEYDOWN, dialog_title, enter_to_command_subclass, get_chk,
-        get_window_text, refresh_input_method_combo, reset_macro_editor, reset_quirk_editor,
-        scale_px, set_chk, set_window_text, ui_lock,
+        HMENU, IDC_MC_ADD, IDC_MC_AUTOUP, IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_DEFAULT,
+        IDC_QK_EDIT, IDC_QK_LIST, IDC_TK_CLIP, IDC_TK_DST, IDC_TK_IN_BROWSE, IDC_TK_IN_EDIT,
+        IDC_TK_OUT_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_SRC, KeyMapEntry, LPARAM, LRESULT, MSG,
+        MacroTable, UserPref, VK_RETURN, VK_TAB, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_GETDLGCODE,
+        WM_KEYDOWN, cb_add, default_quirk_processes, dialog_title, enter_to_command_subclass,
+        get_chk, get_window_text, quirk_wnd_proc, refresh_input_method_combo, reset_macro_editor,
+        reset_quirk_editor, reset_toolkit_dialog, scale_px, set_chk, set_window_text,
+        show_keymap_dialog, show_macro_dialog, ui_lock,
     };
     use crate::input_method::INPUT_METHODS;
     use crate::win32::{instance, to_wide};
     use std::ptr;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CBS_DROPDOWNLIST,
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, LB_GETCOUNT, LB_GETTEXT, LB_GETTEXTLEN,
         SendMessageW, WS_CHILD,
     };
+
+    fn test_ui_guard() -> MutexGuard<'static, ()> {
+        static GUARD: OnceLock<Mutex<()>> = OnceLock::new();
+        GUARD
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn scale_px_scales_symmetrically_and_handles_zero_dpi() {
@@ -3103,6 +3143,7 @@ mod tests {
 
     #[test]
     fn reset_quirk_editor_updates_state_listbox_and_clears_edit() {
+        let _guard = test_ui_guard();
         let parent = unsafe {
             CreateWindowExW(
                 0,
@@ -3183,6 +3224,7 @@ mod tests {
 
     #[test]
     fn reset_macro_editor_updates_auto_upcase_checkbox() {
+        let _guard = test_ui_guard();
         let parent = unsafe {
             CreateWindowExW(
                 0,
@@ -3234,5 +3276,260 @@ mod tests {
 
         ui_lock().lock().unwrap().macro_dlg.hwnd = prev_hwnd;
         unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn reset_toolkit_dialog_updates_charsets_clipboard_and_file_controls() {
+        let _guard = test_ui_guard();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let create_ctrl = |cls: &str, style: WINDOW_STYLE, id: usize| unsafe {
+            let h = CreateWindowExW(
+                0,
+                to_wide(cls).as_ptr(),
+                ptr::null(),
+                WS_CHILD | style,
+                0,
+                0,
+                100,
+                22,
+                parent,
+                id as HMENU,
+                instance(),
+                ptr::null(),
+            );
+            assert!(!h.is_null());
+            h
+        };
+        let cb_src = create_ctrl("COMBOBOX", CBS_DROPDOWNLIST as WINDOW_STYLE, IDC_TK_SRC);
+        let cb_dst = create_ctrl("COMBOBOX", CBS_DROPDOWNLIST as WINDOW_STYLE, IDC_TK_DST);
+        let chk_clip = create_ctrl("BUTTON", BS_AUTOCHECKBOX as WINDOW_STYLE, IDC_TK_CLIP);
+        let in_edit = create_ctrl("EDIT", ES_AUTOHSCROLL as WINDOW_STYLE, IDC_TK_IN_EDIT);
+        let in_browse = create_ctrl("BUTTON", 0, IDC_TK_IN_BROWSE);
+        let out_edit = create_ctrl("EDIT", ES_AUTOHSCROLL as WINDOW_STYLE, IDC_TK_OUT_EDIT);
+        let out_browse = create_ctrl("BUTTON", 0, IDC_TK_OUT_BROWSE);
+        let file_ctrls = [in_edit, in_browse, out_edit, out_browse];
+
+        unsafe {
+            for label in ["A", "B", "C"] {
+                cb_add(cb_src, label);
+                cb_add(cb_dst, label);
+            }
+            SendMessageW(cb_src, CB_SETCURSEL, 2, 0);
+            SendMessageW(cb_dst, CB_SETCURSEL, 2, 0);
+            set_chk(parent, IDC_TK_CLIP, false);
+        }
+        assert!(!chk_clip.is_null());
+
+        let (prev_hwnd, prev_swap) = {
+            let mut ui = ui_lock().lock().unwrap();
+            let prev_hwnd = std::mem::replace(&mut ui.toolkit.hwnd, parent);
+            let prev_swap = std::mem::replace(&mut ui.tk_swap_to_composite, true);
+            (prev_hwnd, prev_swap)
+        };
+
+        let def = UserPref::default();
+        reset_toolkit_dialog(&def);
+        unsafe {
+            assert_eq!(SendMessageW(cb_src, CB_GETCURSEL, 0, 0) as i32, def.in_conv_charset);
+            assert_eq!(SendMessageW(cb_dst, CB_GETCURSEL, 0, 0) as i32, def.out_conv_charset);
+            assert_eq!(get_chk(parent, IDC_TK_CLIP), def.clipboard_convert);
+            for h in file_ctrls {
+                assert_eq!(IsWindowEnabled(h) != 0, !def.clipboard_convert);
+            }
+        }
+        assert!(!ui_lock().lock().unwrap().tk_swap_to_composite);
+
+        let mut file_pref = def.clone();
+        file_pref.in_conv_charset = 2;
+        file_pref.out_conv_charset = 0;
+        file_pref.clipboard_convert = false;
+        reset_toolkit_dialog(&file_pref);
+        unsafe {
+            assert_eq!(SendMessageW(cb_src, CB_GETCURSEL, 0, 0), 2);
+            assert_eq!(SendMessageW(cb_dst, CB_GETCURSEL, 0, 0), 0);
+            assert!(!get_chk(parent, IDC_TK_CLIP));
+            for h in file_ctrls {
+                assert_ne!(IsWindowEnabled(h), 0);
+            }
+        }
+
+        {
+            let mut ui = ui_lock().lock().unwrap();
+            ui.toolkit.hwnd = prev_hwnd;
+            ui.tk_swap_to_composite = prev_swap;
+        }
+        unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn quirk_default_command_resets_list_and_clears_edit() {
+        let _guard = test_ui_guard();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let lb = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("LISTBOX").as_ptr(),
+                ptr::null(),
+                WS_CHILD,
+                0,
+                0,
+                100,
+                100,
+                parent,
+                IDC_QK_LIST as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        let edit = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("EDIT").as_ptr(),
+                ptr::null(),
+                WS_CHILD | ES_AUTOHSCROLL as WINDOW_STYLE,
+                0,
+                0,
+                100,
+                22,
+                parent,
+                IDC_QK_EDIT as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!lb.is_null() && !edit.is_null());
+        let (prev_hwnd, prev_edit) = {
+            let mut ui = ui_lock().lock().unwrap();
+            let prev_hwnd = std::mem::replace(&mut ui.quirk.hwnd, parent);
+            let prev_edit = std::mem::replace(&mut ui.quirk_edit, vec!["CUSTOM.EXE".into()]);
+            (prev_hwnd, prev_edit)
+        };
+        set_window_text(edit, "CUSTOM.EXE");
+
+        let res = unsafe { quirk_wnd_proc(parent, WM_COMMAND, IDC_QK_DEFAULT, 0) };
+        assert_eq!(res, 0);
+
+        let expected = default_quirk_processes();
+        assert_eq!(ui_lock().lock().unwrap().quirk_edit, expected);
+        assert_eq!(get_window_text(edit), "");
+        let count = unsafe { SendMessageW(lb, LB_GETCOUNT, 0, 0) } as usize;
+        assert_eq!(count, expected.len());
+        for (idx, exp) in expected.iter().enumerate() {
+            let len = unsafe { SendMessageW(lb, LB_GETTEXTLEN, idx, 0) };
+            let mut buf = vec![0u16; len as usize + 1];
+            unsafe { SendMessageW(lb, LB_GETTEXT, idx, buf.as_mut_ptr() as isize) };
+            assert_eq!(&crate::win32::from_wide(&buf), exp);
+        }
+
+        {
+            let mut ui = ui_lock().lock().unwrap();
+            ui.quirk.hwnd = prev_hwnd;
+            ui.quirk_edit = prev_edit;
+        }
+        unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn reopening_open_macro_and_keymap_dialogs_preserves_edits() {
+        let _guard = test_ui_guard();
+        let make_msg_window = || unsafe {
+            let h = CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            );
+            assert!(!h.is_null());
+            h
+        };
+        let macro_win = make_msg_window();
+        let keymap_win = make_msg_window();
+
+        let mut sentinel_mt = MacroTable::new();
+        sentinel_mt.add_from_strings("sentinel_key", "sentinel value");
+        let sentinel_km = vec![KeyMapEntry { key: b'Z', action: 1 }];
+
+        let (prev_macro_hwnd, prev_macro_edit, prev_keymap_hwnd, prev_keymap_edit) = {
+            let mut ui = ui_lock().lock().unwrap();
+            (
+                std::mem::replace(&mut ui.macro_dlg.hwnd, macro_win),
+                std::mem::replace(&mut ui.macro_edit, sentinel_mt),
+                std::mem::replace(&mut ui.keymap.hwnd, keymap_win),
+                std::mem::replace(&mut ui.keymap_edit, sentinel_km),
+            )
+        };
+
+        show_macro_dialog();
+        show_keymap_dialog();
+
+        let (macro_items, keymap_items) = {
+            let mut ui = ui_lock().lock().unwrap();
+            let macro_items: Vec<(String, String)> = ui
+                .macro_edit
+                .items()
+                .iter()
+                .map(MacroTable::item_as_utf8)
+                .collect();
+            let keymap_items = ui
+                .keymap_edit
+                .iter()
+                .map(|e| (e.key, e.action))
+                .collect::<Vec<_>>();
+            ui.macro_dlg.hwnd = prev_macro_hwnd;
+            ui.macro_edit = prev_macro_edit;
+            ui.keymap.hwnd = prev_keymap_hwnd;
+            ui.keymap_edit = prev_keymap_edit;
+            (macro_items, keymap_items)
+        };
+        unsafe {
+            DestroyWindow(macro_win);
+            DestroyWindow(keymap_win);
+        }
+
+        assert_eq!(
+            macro_items,
+            vec![("sentinel_key".to_string(), "sentinel value".to_string())]
+        );
+        assert_eq!(keymap_items, vec![(b'Z', 1)]);
     }
 }
