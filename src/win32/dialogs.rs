@@ -15,6 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_BTNFACE, DeleteObject, EndPaint, HBRUSH, HFONT, InvalidateRect, PAINTSTRUCT,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
 };
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
@@ -33,7 +34,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
-    BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
+    BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
     CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL,
     DLGC_WANTALLKEYS, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
     ES_CENTER,
@@ -206,6 +207,17 @@ struct CtrlLayout {
 // callers must make thread-affine Win32 calls from the owning UI thread.
 unsafe impl Send for CtrlLayout {}
 
+#[derive(Clone, Copy)]
+struct LocalizedCtrl {
+    hwnd: HWND,
+    vi: &'static str,
+    en: &'static str,
+}
+
+// SAFETY: Win32 HWND values are opaque process-wide handles, not dereferenced pointers;
+// callers must make thread-affine Win32 calls from the owning UI thread.
+unsafe impl Send for LocalizedCtrl {}
+
 struct DialogCtx {
     hwnd: HWND,
     dpi: u32,
@@ -213,6 +225,7 @@ struct DialogCtx {
     theme_mode: ThemeMode,
     btn_icon_colors: theme::ButtonIconPalette,
     ctrls: Vec<CtrlLayout>,
+    localized_ctrls: Vec<LocalizedCtrl>,
     btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
     icon_big: HICON,
@@ -229,6 +242,7 @@ impl Default for DialogCtx {
             theme_mode: ThemeMode::Light,
             btn_icon_colors: theme::ButtonIconPalette::Single(0),
             ctrls: Vec::new(),
+            localized_ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
             icon_big: ptr::null_mut(),
@@ -563,6 +577,7 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
         ctx.font = font;
         ctx.btn_icon_colors = icon_palette;
         ctx.ctrls = cb.ctrls;
+        ctx.localized_ctrls = cb.localized_ctrls;
         ctx.btn_icons = cb.btn_icons;
         ctx.icon_lists = cb.icon_lists;
         (prev_font, prev_lists)
@@ -884,23 +899,78 @@ struct CtrlBuilder {
     parent: HWND,
     font: HFONT,
     dpi: u32,
+    vi: bool,
     icon_palette: theme::ButtonIconPalette,
     ctrls: Vec<CtrlLayout>,
+    localized_ctrls: Vec<LocalizedCtrl>,
     btn_icons: Vec<(HWND, char, bool)>,
     icon_lists: Vec<(HWND, HIMAGELIST)>,
 }
 
 impl CtrlBuilder {
-    fn new(parent: HWND, font: HFONT, dpi: u32) -> Self {
+    fn new(parent: HWND, font: HFONT, dpi: u32, vi: bool) -> Self {
         Self {
             parent,
             font,
             dpi,
+            vi,
             icon_palette: theme::button_icon_palette(),
             ctrls: Vec::new(),
+            localized_ctrls: Vec::new(),
             btn_icons: Vec::new(),
             icon_lists: Vec::new(),
         }
+    }
+
+    unsafe fn add_tr(
+        &mut self,
+        class: &str,
+        vi_text: &'static str,
+        en_text: &'static str,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+    ) -> HWND {
+        let text = if self.vi { vi_text } else { en_text };
+        let hwnd = unsafe { self.add(class, text, style, ex_style, x, y, w, h, id) };
+        if !hwnd.is_null() {
+            self.localized_ctrls.push(LocalizedCtrl {
+                hwnd,
+                vi: vi_text,
+                en: en_text,
+            });
+        }
+        hwnd
+    }
+
+    unsafe fn add_with_icon_tr(
+        &mut self,
+        class: &str,
+        vi_text: &'static str,
+        en_text: &'static str,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+        glyph: char,
+    ) -> HWND {
+        let text = if self.vi { vi_text } else { en_text };
+        let hwnd = unsafe { self.add_with_icon(class, text, style, ex_style, x, y, w, h, id, glyph) };
+        if !hwnd.is_null() {
+            self.localized_ctrls.push(LocalizedCtrl {
+                hwnd,
+                vi: vi_text,
+                en: en_text,
+            });
+        }
+        hwnd
     }
 
     unsafe fn add(
@@ -1056,6 +1126,114 @@ fn ui_vi() -> bool {
     hooks::get_pref_snapshot().viet_gui
 }
 
+fn dialog_title(kind: DialogKind, vi: bool) -> Option<&'static str> {
+    match kind {
+        DialogKind::Config => None,
+        DialogKind::Toolkit => Some(if vi { "Công cụ chuyển mã" } else { "UniKey Toolkit" }),
+        DialogKind::Macro => Some(if vi { "Bảng gõ tắt" } else { "Macro Definition" }),
+        DialogKind::Quirk => Some(if vi {
+            "Sửa lỗi tự điền - Danh sách tiến trình"
+        } else {
+            "Autocomplete fix - Process list"
+        }),
+        DialogKind::KeyMap => Some(if vi {
+            "Định nghĩa kiểu gõ"
+        } else {
+            "User-defined Input Method"
+        }),
+        DialogKind::About => Some(if vi {
+            "Thông tin về NeoUnikey"
+        } else {
+            "About NeoUnikey"
+        }),
+    }
+}
+
+unsafe fn refresh_input_method_combo(cb: HWND, vi: bool, include_user_defined: bool) {
+    if cb.is_null() || unsafe { IsWindow(cb) == 0 } {
+        return;
+    }
+    let sel = unsafe { SendMessageW(cb, CB_GETCURSEL, 0, 0) };
+    unsafe { SendMessageW(cb, CB_RESETCONTENT, 0, 0) };
+    let mut count = 0isize;
+    for &(mid, name) in INPUT_METHODS {
+        if include_user_defined || mid != InputMethodId::UserDefined {
+            unsafe { cb_add(cb, input_method_label(mid, name, vi)) };
+            count += 1;
+        }
+    }
+    if sel >= 0 && sel < count {
+        unsafe { SendMessageW(cb, CB_SETCURSEL, sel as WPARAM, 0) };
+    }
+}
+
+fn refresh_dialog_language(hwnd: HWND, kind: DialogKind, vi: bool) {
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
+        return;
+    }
+    let (localized_ctrls, expanded) = {
+        let ui = ui_lock().lock().unwrap();
+        let ctx = match kind {
+            DialogKind::Config => &ui.config,
+            DialogKind::Toolkit => &ui.toolkit,
+            DialogKind::Macro => &ui.macro_dlg,
+            DialogKind::Quirk => &ui.quirk,
+            DialogKind::KeyMap => &ui.keymap,
+            DialogKind::About => &ui.about,
+        };
+        (ctx.localized_ctrls.clone(), ui.pref.dialog_expanded)
+    };
+    if let Some(title) = dialog_title(kind, vi) {
+        set_window_text(hwnd, title);
+    }
+    for ctrl in localized_ctrls {
+        if unsafe { IsWindow(ctrl.hwnd) != 0 } {
+            set_window_text(ctrl.hwnd, if vi { ctrl.vi } else { ctrl.en });
+        }
+    }
+    match kind {
+        DialogKind::Config => unsafe {
+            let expand_btn = get_dlg_item(hwnd, IDC_EXPAND);
+            if !expand_btn.is_null() {
+                let (expand_label, _) = expand_button_state(expanded, vi);
+                set_window_text(expand_btn, expand_label);
+            }
+            refresh_input_method_combo(get_dlg_item(hwnd, IDC_INPUTMETHOD), vi, true);
+        },
+        DialogKind::KeyMap => unsafe {
+            refresh_input_method_combo(get_dlg_item(hwnd, IDC_KM_BUILTIN), vi, false);
+        },
+        DialogKind::Toolkit | DialogKind::Macro | DialogKind::Quirk | DialogKind::About => {}
+    }
+    unsafe {
+        RedrawWindow(
+            hwnd,
+            ptr::null(),
+            ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
+}
+
+fn refresh_all_dialog_languages(vi: bool) {
+    let hwnds = {
+        let ui = ui_lock().lock().unwrap();
+        [
+            (ui.config.hwnd, DialogKind::Config),
+            (ui.toolkit.hwnd, DialogKind::Toolkit),
+            (ui.macro_dlg.hwnd, DialogKind::Macro),
+            (ui.quirk.hwnd, DialogKind::Quirk),
+            (ui.keymap.hwnd, DialogKind::KeyMap),
+            (ui.about.hwnd, DialogKind::About),
+        ]
+    };
+    for (h, kind) in hwnds {
+        if !h.is_null() && unsafe { IsWindow(h) != 0 } {
+            refresh_dialog_language(h, kind, vi);
+        }
+    }
+}
+
 fn input_method_label(mid: InputMethodId, fallback: &'static str, vi: bool) -> &'static str {
     if !vi {
         return fallback;
@@ -1133,10 +1311,10 @@ pub fn show_config_dialog() {
         ui.hotkey_key_vk = pref.switch_hotkey.key_vk;
     }
     let vi = pref.viet_gui;
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
-        cb.add("BUTTON", if vi { "Điều khiển" } else { "Settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 358, 110, 0);
-        cb.add("STATIC", if vi { "Bảng mã:" } else { "Character set:" }, SS_LEFT, 0, 22, 34, 90, 20, 0);
+        cb.add_tr("BUTTON", "Điều khiển", "Settings", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 358, 110, 0);
+        cb.add_tr("STATIC", "Bảng mã:", "Character set:", SS_LEFT, 0, 22, 34, 90, 20, 0);
         let cb_cs = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 114, 30, 246, 220, IDC_CODETABLE);
         let mut cs_idx = 0;
         for (i, &(cid, name)) in TYPING_CHARSETS.iter().enumerate() {
@@ -1147,7 +1325,7 @@ pub fn show_config_dialog() {
         }
         SendMessageW(cb_cs, CB_SETCURSEL, cs_idx, 0);
 
-        cb.add("STATIC", if vi { "Kiểu gõ:" } else { "Input method:" }, SS_LEFT, 0, 22, 62, 90, 20, 0);
+        cb.add_tr("STATIC", "Kiểu gõ:", "Input method:", SS_LEFT, 0, 22, 62, 90, 20, 0);
         let cb_im = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 114, 58, 210, 160, IDC_INPUTMETHOD);
         let mut im_idx = 0;
         for (i, &(mid, name)) in INPUT_METHODS.iter().enumerate() {
@@ -1159,7 +1337,7 @@ pub fn show_config_dialog() {
         SendMessageW(cb_im, CB_SETCURSEL, im_idx, 0);
         cb.add_icon_only(icons::MORE, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 330, 58, 30, 23, IDC_KEYMAP_BTN);
 
-        cb.add("STATIC", if vi { "Phím chuyển:" } else { "Switch key:" }, SS_LEFT, 0, 22, 90, 90, 20, 0);
+        cb.add_tr("STATIC", "Phím chuyển:", "Switch key:", SS_LEFT, 0, 22, 90, 90, 20, 0);
         cb.add("BUTTON", "Ctrl", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 114, 88, 44, 20, IDC_SW_CTRL);
         cb.add("BUTTON", "Shift", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 160, 88, 48, 20, IDC_SW_SHIFT);
         cb.add("BUTTON", "Alt", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 210, 88, 38, 20, IDC_SW_ALT);
@@ -1183,44 +1361,44 @@ pub fn show_config_dialog() {
         set_chk(hwnd, IDC_SW_ALT, pref.switch_hotkey.alt);
         set_chk(hwnd, IDC_SW_WIN, pref.switch_hotkey.win);
 
-        cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE, icons::CANCEL);
-        cb.add_with_icon("BUTTON", if vi { "Kết thúc" } else { "Exit" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 50, 104, 26, IDC_EXIT, icons::POWER_BUTTON);
+        cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 16, 104, 26, IDC_CLOSE, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Kết thúc", "Exit", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 50, 104, 26, IDC_EXIT, icons::POWER_BUTTON);
         let (expand_label, expand_icon) = expand_button_state(expanded, vi);
         cb.add_with_icon("BUTTON", expand_label, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, expand_icon);
 
         // Advanced options group
-        cb.add("BUTTON", if vi { "Tùy chọn nâng cao" } else { "Advanced options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 116, 0);
-        cb.add("BUTTON", if vi { "Cho phép đặt dấu tự do" } else { "Allow typing with more freedom" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 150, 220, 20, IDC_FREE_MARKING);
-        cb.add("BUTTON", if vi { "Đặt dấu oà, uý (thay vì òa, úy)" } else { "Use oa`, uy' (instead of o`a, u'y)" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 174, 220, 20, IDC_MODERN_STYLE);
-        cb.add("BUTTON", if vi { "Luôn sử dụng clipboard cho unicode" } else { "Always use clipboard for unicode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 198, 220, 20, IDC_UNI_CLIP);
+        cb.add_tr("BUTTON", "Tùy chọn nâng cao", "Advanced options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 116, 0);
+        cb.add_tr("BUTTON", "Cho phép đặt dấu tự do", "Allow typing with more freedom", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 150, 220, 20, IDC_FREE_MARKING);
+        cb.add_tr("BUTTON", "Đặt dấu oà, uý (thay vì òa, úy)", "Use oa`, uy' (instead of o`a, u'y)", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 174, 220, 20, IDC_MODERN_STYLE);
+        cb.add_tr("BUTTON", "Luôn sử dụng clipboard cho unicode", "Always use clipboard for unicode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 198, 220, 20, IDC_UNI_CLIP);
 
-        cb.add("BUTTON", if vi { "Bật kiểm tra chính tả" } else { "Enable spell check" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 150, 222, 20, IDC_SPELL_CHECK);
-        cb.add("BUTTON", if vi { "Tự động khôi phục từ sai" } else { "Auto restore keys for invalid words" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 174, 222, 20, IDC_AUTO_RESTORE);
-        cb.add("BUTTON", if vi { "Thông báo khi bật/tắt tiếng Việt" } else { "Show task notification" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 198, 222, 20, IDC_NOTIFICATION);
-        cb.add("BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
+        cb.add_tr("BUTTON", "Bật kiểm tra chính tả", "Enable spell check", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 150, 222, 20, IDC_SPELL_CHECK);
+        cb.add_tr("BUTTON", "Tự động khôi phục từ sai", "Auto restore keys for invalid words", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 174, 222, 20, IDC_AUTO_RESTORE);
+        cb.add_tr("BUTTON", "Thông báo khi bật/tắt tiếng Việt", "Show task notification", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 198, 222, 20, IDC_NOTIFICATION);
+        cb.add_tr("BUTTON", "Bật tiếng chuyển ngôn ngữ", "Beep on language switching", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
 
         // Macro group
-        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 100, 0);
-        cb.add("BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
-        cb.add("BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
-        cb.add_with_icon("BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
+        cb.add_tr("BUTTON", "Tùy chọn gõ tắt", "Macro options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 100, 0);
+        cb.add_tr("BUTTON", "Cho phép gõ tắt", "Enable macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
+        cb.add_tr("BUTTON", "Gõ tắt cả khi tắt tiếng Việt", "Allow macro even in off mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
+        cb.add_with_icon_tr("BUTTON", "Bảng gõ tắt...", "Macro table...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
 
         // Autocomplete fix group
-        cb.add("BUTTON", if vi { "Sửa lỗi tự điền" } else { "Autocomplete fix" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 356, 234, 56, 0);
-        cb.add_with_icon("BUTTON", if vi { "Cấu hình danh sách..." } else { "Configure list..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 378, 180, 23, IDC_QUIRK_BTN, icons::SETTINGS);
+        cb.add_tr("BUTTON", "Sửa lỗi tự điền", "Autocomplete fix", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 356, 234, 56, 0);
+        cb.add_with_icon_tr("BUTTON", "Cấu hình danh sách...", "Configure list...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 378, 180, 23, IDC_QUIRK_BTN, icons::SETTINGS);
 
         // System group
-        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 162, 0);
-        cb.add("BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
-        cb.add("BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
-        cb.add("BUTTON", if vi { "Chạy với quyền admin" } else { "Run as admin" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
-        cb.add("BUTTON", if vi { "Bật/Tắt theo từng ứng dụng" } else { "Per-app On/Off Mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 338, 216, 20, IDC_PER_APP);
+        cb.add_tr("BUTTON", "Hệ thống", "System settings", BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 162, 0);
+        cb.add_tr("BUTTON", "Bật hộp thoại khi khởi động", "Show this dialog box at startup", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
+        cb.add_tr("BUTTON", "Khởi động cùng Windows", "Auto-run UniKey at boot time", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
+        cb.add_tr("BUTTON", "Chạy với quyền admin", "Run as admin", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
+        cb.add_tr("BUTTON", "Bật/Tắt theo từng ứng dụng", "Per-app On/Off Mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 338, 216, 20, IDC_PER_APP);
         cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 360, 216, 20, IDC_VIET_GUI);
 
         // Bottom row
-        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 424, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 424, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 424, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 424, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 424, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 424, 96, 28, IDC_DEFAULT, icons::REFRESH);
         cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 430, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
@@ -1488,6 +1666,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             }
                         }
                     }
+                    let def_vi = def.viet_gui;
                     hooks::update_pref(&def);
                     save_config(&def);
                     ui_lock().lock().unwrap().pref = def;
@@ -1496,6 +1675,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     }
                     unsafe { DestroyWindow(hwnd) };
                     show_config_dialog();
+                    if def_vi != vi {
+                        refresh_all_dialog_languages(def_vi);
+                    }
                     return 0;
                 }
                 IDC_RUN_AS_ADMIN => {
@@ -1534,8 +1716,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 IDC_VIET_GUI => {
                     unsafe { apply_config_from_hwnd(hwnd) };
-                    unsafe { DestroyWindow(hwnd) };
-                    show_config_dialog();
+                    let vi = hooks::get_pref_snapshot().viet_gui;
+                    refresh_all_dialog_languages(vi);
                     return 0;
                 }
                 IDC_SW_CTRL | IDC_SW_SHIFT | IDC_SW_ALT | IDC_SW_WIN
@@ -1583,7 +1765,7 @@ pub fn show_toolkit_dialog() {
     let vi = pref.viet_gui;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyToolkitDlg",
-        if vi { "Công cụ chuyển mã" } else { "UniKey Toolkit" },
+        dialog_title(DialogKind::Toolkit, vi).unwrap(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         TOOLKIT_W,
@@ -1592,46 +1774,46 @@ pub fn show_toolkit_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
-        cb.add("BUTTON", if vi { "Bảng mã" } else { "Character set" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
-        cb.add("STATIC", if vi { "Nguồn:" } else { "Source:" }, SS_LEFT, 0, 22, 34, 68, 20, 0);
+        cb.add_tr("BUTTON", "Bảng mã", "Character set", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
+        cb.add_tr("STATIC", "Nguồn:", "Source:", SS_LEFT, 0, 22, 34, 68, 20, 0);
         let cb_src = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 96, 30, 166, 200, IDC_TK_SRC);
         for &(_, name) in INPUT_CHARSETS {
             cb_add(cb_src, name);
         }
         SendMessageW(cb_src, CB_SETCURSEL, pref.in_conv_charset.max(0) as usize, 0);
 
-        cb.add("STATIC", if vi { "Đích:" } else { "Destination:" }, SS_LEFT, 0, 22, 62, 68, 20, 0);
+        cb.add_tr("STATIC", "Đích:", "Destination:", SS_LEFT, 0, 22, 62, 68, 20, 0);
         let cb_dst = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 96, 58, 166, 200, IDC_TK_DST);
         for &(_, name) in OUTPUT_CHARSETS {
             cb_add(cb_dst, name);
         }
         SendMessageW(cb_dst, CB_SETCURSEL, pref.out_conv_charset.max(0) as usize, 0);
-        cb.add_with_icon("BUTTON", if vi { "Đảo bảng mã" } else { "Swap charset" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 96, 92, 118, 26, IDC_TK_SWAP, icons::SWITCH);
+        cb.add_with_icon_tr("BUTTON", "Đảo bảng mã", "Swap charset", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 96, 92, 118, 26, IDC_TK_SWAP, icons::SWITCH);
 
-        cb.add("BUTTON", if vi { "Lựa chọn" } else { "Options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 282, 10, 174, 122, 0);
-        cb.add("BUTTON", if vi { "Sang chữ hoa" } else { "To upper case" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 30, 154, 18, IDC_TK_UPPER);
-        cb.add("BUTTON", if vi { "Sang chữ thường" } else { "To lower case" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 50, 154, 18, IDC_TK_LOWER);
-        cb.add("BUTTON", if vi { "Loại bỏ dấu" } else { "Remove tone marks" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 70, 154, 18, IDC_TK_NOTONE);
-        cb.add("BUTTON", if vi { "Không dùng rich text" } else { "Do not use rich text" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 90, 154, 18, IDC_TK_NORTF);
-        cb.add("BUTTON", if vi { "Dùng ít font nhất" } else { "Use minimal font set" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 110, 154, 18, IDC_TK_MINFONT);
+        cb.add_tr("BUTTON", "Lựa chọn", "Options", BS_GROUPBOX as WINDOW_STYLE, 0, 282, 10, 174, 122, 0);
+        cb.add_tr("BUTTON", "Sang chữ hoa", "To upper case", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 30, 154, 18, IDC_TK_UPPER);
+        cb.add_tr("BUTTON", "Sang chữ thường", "To lower case", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 50, 154, 18, IDC_TK_LOWER);
+        cb.add_tr("BUTTON", "Loại bỏ dấu", "Remove tone marks", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 70, 154, 18, IDC_TK_NOTONE);
+        cb.add_tr("BUTTON", "Không dùng rich text", "Do not use rich text", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 90, 154, 18, IDC_TK_NORTF);
+        cb.add_tr("BUTTON", "Dùng ít font nhất", "Use minimal font set", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 110, 154, 18, IDC_TK_MINFONT);
 
-        cb.add("BUTTON", if vi { "Chuyển mã clipboard" } else { "Convert clipboard" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 14, 142, 200, 22, IDC_TK_CLIP);
+        cb.add_tr("BUTTON", "Chuyển mã clipboard", "Convert clipboard", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 14, 142, 200, 22, IDC_TK_CLIP);
         set_chk(hwnd, IDC_TK_CLIP, pref.clipboard_convert);
 
-        cb.add("BUTTON", if vi { "Tệp tin" } else { "File" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 172, 444, 100, 0);
-        cb.add("STATIC", if vi { "Nguồn:" } else { "Input:" }, SS_LEFT, 0, 22, 198, 52, 20, 0);
+        cb.add_tr("BUTTON", "Tệp tin", "File", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 172, 444, 100, 0);
+        cb.add_tr("STATIC", "Nguồn:", "Input:", SS_LEFT, 0, 22, 198, 52, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 194, 316, 22, IDC_TK_IN_EDIT);
         cb.add_icon_only(icons::FOLDER_OPEN, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 400, 193, 44, 24, IDC_TK_IN_BROWSE);
 
-        cb.add("STATIC", if vi { "Đích:" } else { "Output:" }, SS_LEFT, 0, 22, 228, 52, 20, 0);
+        cb.add_tr("STATIC", "Đích:", "Output:", SS_LEFT, 0, 22, 228, 52, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 224, 316, 22, IDC_TK_OUT_EDIT);
         cb.add_icon_only(icons::FOLDER_OPEN, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 400, 223, 44, 24, IDC_TK_OUT_BROWSE);
-        cb.add("STATIC", if vi { "Chỉ hỗ trợ văn bản thuần và định dạng Rich Text" } else { "Only plain text and Rich Text Format are supported" }, SS_LEFT, 0, 78, 250, 366, 18, 0);
+        cb.add_tr("STATIC", "Chỉ hỗ trợ văn bản thuần và định dạng Rich Text", "Only plain text and Rich Text Format are supported", SS_LEFT, 0, 78, 250, 366, 18, 0);
 
-        cb.add_with_icon("BUTTON", if vi { "Chuyển mã" } else { "Convert" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
-        cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Chuyển mã", "Convert", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
+        cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
 
         let file_en = i32::from(!pref.clipboard_convert);
         for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
@@ -1834,7 +2016,7 @@ pub fn show_macro_dialog() {
     let vi = pref.viet_gui;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyMacroDlg",
-        if vi { "Bảng gõ tắt" } else { "Macro Definition" },
+        dialog_title(DialogKind::Macro, vi).unwrap(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         MACRO_W,
@@ -1843,23 +2025,23 @@ pub fn show_macro_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
-        cb.add("STATIC", if vi { "Thay thế:" } else { "Replace:" }, SS_LEFT, 0, 12, 10, 80, 18, 0);
-        cb.add("STATIC", if vi { "Bằng:  (Unicode)" } else { "With:  (Unicode)" }, SS_LEFT, 0, 104, 10, 260, 18, 0);
+        cb.add_tr("STATIC", "Thay thế:", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
+        cb.add_tr("STATIC", "Bằng:  (Unicode)", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 290, 22, IDC_MC_VAL);
 
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 382, 190, IDC_MC_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", if vi { "Mở tệp..." } else { "Load file..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
-        cb.add_with_icon("BUTTON", if vi { "Lưu tệp..." } else { "Save as..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
-        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 224, 94, 26, IDC_MC_DEL, icons::DELETE);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Mở tệp...", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
+        cb.add_with_icon_tr("BUTTON", "Lưu tệp...", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
+        cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
+        cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 224, 94, 26, IDC_MC_DEL, icons::DELETE);
 
-        cb.add("BUTTON", if vi { "Tự động viết hoa theo chữ gõ tắt" } else { "Auto upcase according to case of macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 440, 20, IDC_MC_AUTOUP);
+        cb.add_tr("BUTTON", "Tự động viết hoa theo chữ gõ tắt", "Auto upcase according to case of macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 440, 20, IDC_MC_AUTOUP);
         set_chk(hwnd, IDC_MC_AUTOUP, pref.auto_upcase_macro);
         refresh_macro_list(hwnd);
     }
@@ -2031,14 +2213,9 @@ pub fn show_quirk_dialog() {
     let pref = hooks::get_pref_snapshot();
     ui_lock().lock().unwrap().quirk_edit = normalize_quirk_processes(&pref.quirk_processes);
     let vi = pref.viet_gui;
-    let title = if vi {
-        "Sửa lỗi tự điền - Danh sách tiến trình"
-    } else {
-        "Autocomplete fix - Process list"
-    };
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyQuirkDlg",
-        title,
+        dialog_title(DialogKind::Quirk, vi).unwrap(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         QUIRK_W,
@@ -2047,15 +2224,12 @@ pub fn show_quirk_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
-        cb.add(
+        cb.add_tr(
             "STATIC",
-            if vi {
-                "Tên tiến trình (.exe) cần áp dụng sửa lỗi tự hoàn thành:"
-            } else {
-                "Process names (.exe) using the autocomplete fix:"
-            },
+            "Tên tiến trình (.exe) cần áp dụng sửa lỗi tự hoàn thành:",
+            "Process names (.exe) using the autocomplete fix:",
             SS_LEFT,
             0,
             12,
@@ -2098,13 +2272,10 @@ pub fn show_quirk_dialog() {
             190,
             IDC_QK_LIST,
         );
-        cb.add(
+        cb.add_tr(
             "STATIC",
-            if vi {
-                "Khớp theo tên tiến trình (không phân biệt hoa/thường, không chứa dấu phẩy)."
-            } else {
-                "Matched case-insensitively by process name (commas are not allowed)."
-            },
+            "Khớp theo tên tiến trình (không phân biệt hoa/thường, không chứa dấu phẩy).",
+            "Matched case-insensitively by process name (commas are not allowed).",
             SS_LEFT,
             0,
             12,
@@ -2115,10 +2286,10 @@ pub fn show_quirk_dialog() {
         );
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_QK_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 94, 94, 26, IDC_QK_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 128, 94, 26, IDC_QK_DEL, icons::DELETE);
-        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 190, 94, 26, IDC_QK_DEFAULT, icons::REFRESH);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_QK_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 94, 94, 26, IDC_QK_ADD, icons::ADD);
+        cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 128, 94, 26, IDC_QK_DEL, icons::DELETE);
+        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 190, 94, 26, IDC_QK_DEFAULT, icons::REFRESH);
         refresh_quirk_list(hwnd);
     }
     finalize_dialog(hwnd, DialogKind::Quirk, cb);
@@ -2295,7 +2466,7 @@ pub fn show_keymap_dialog() {
     let vi = ui_vi();
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyKeyMapDlg",
-        if vi { "Định nghĩa kiểu gõ" } else { "User-defined Input Method" },
+        dialog_title(DialogKind::KeyMap, vi).unwrap(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         KEYMAP_W,
@@ -2304,10 +2475,10 @@ pub fn show_keymap_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
-        cb.add("BUTTON", if vi { "Kiểu gõ có sẵn" } else { "Built-in input methods" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
-        cb.add("BUTTON", if vi { "Nạp kiểu gõ này" } else { "Load this method" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
+        cb.add_tr("BUTTON", "Kiểu gõ có sẵn", "Built-in input methods", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
+        cb.add_tr("BUTTON", "Nạp kiểu gõ này", "Load this method", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
         let cb_bi = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 152, 32, 188, 160, IDC_KM_BUILTIN);
         for &(mid, name) in INPUT_METHODS {
             if mid != InputMethodId::UserDefined {
@@ -2316,28 +2487,28 @@ pub fn show_keymap_dialog() {
         }
         SendMessageW(cb_bi, CB_SETCURSEL, 0, 0);
 
-        cb.add("BUTTON", if vi { "Định nghĩa phím" } else { "Key definition" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 74, 340, 86, 0);
+        cb.add_tr("BUTTON", "Định nghĩa phím", "Key definition", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 74, 340, 86, 0);
         let cb_act = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 22, 96, 318, 220, IDC_KM_ACTION);
         for cmd in KEY_COMMANDS {
             cb_add(cb_act, cmd.name);
         }
         SendMessageW(cb_act, CB_SETCURSEL, 0, 0);
-        cb.add("STATIC", if vi { "Phím:" } else { "Key:" }, SS_LEFT, 0, 22, 128, 36, 20, 0);
+        cb.add_tr("STATIC", "Phím:", "Key:", SS_LEFT, 0, 22, 128, 36, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 62, 125, 48, 22, IDC_KM_KEY);
-        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", if vi { "Thay đổi" } else { "Change" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE, icons::EDIT);
+        cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD, icons::ADD);
+        cb.add_with_icon_tr("BUTTON", "Thay đổi", "Change", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE, icons::EDIT);
 
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 170, 340, 210, IDC_KM_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", if vi { "Mở tệp..." } else { "Load file..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE, icons::FOLDER_OPEN);
-        cb.add_with_icon("BUTTON", if vi { "Lưu tệp..." } else { "Save as..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE, icons::SAVE);
-        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL, icons::DELETE);
-        cb.add_with_icon("BUTTON", if vi { "Xóa tất cả" } else { "Delete all" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 352, 94, 26, IDC_KM_DEL_ALL, icons::CLEAR);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Mở tệp...", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE, icons::FOLDER_OPEN);
+        cb.add_with_icon_tr("BUTTON", "Lưu tệp...", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE, icons::SAVE);
+        cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL, icons::DELETE);
+        cb.add_with_icon_tr("BUTTON", "Xóa tất cả", "Delete all", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 352, 94, 26, IDC_KM_DEL_ALL, icons::CLEAR);
 
-        cb.add_with_icon("BUTTON", if vi { "Chuyển lên" } else { "Move up" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 392, 122, 26, IDC_KM_UP, icons::UP);
-        cb.add_with_icon("BUTTON", if vi { "Chuyển xuống" } else { "Move down" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 146, 392, 122, 26, IDC_KM_DOWN, icons::DOWN);
+        cb.add_with_icon_tr("BUTTON", "Chuyển lên", "Move up", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 392, 122, 26, IDC_KM_UP, icons::UP);
+        cb.add_with_icon_tr("BUTTON", "Chuyển xuống", "Move down", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 146, 392, 122, 26, IDC_KM_DOWN, icons::DOWN);
         refresh_keymap_list(hwnd);
     }
     finalize_dialog(hwnd, DialogKind::KeyMap, cb);
@@ -2553,7 +2724,7 @@ pub fn show_about_dialog() {
     let vi = ui_vi();
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyAboutDlg",
-        if vi { "Thông tin về NeoUnikey" } else { "About NeoUnikey" },
+        dialog_title(DialogKind::About, vi).unwrap(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         WS_EX_DLGMODALFRAME,
         ABOUT_W,
@@ -2562,15 +2733,15 @@ pub fn show_about_dialog() {
     if hwnd.is_null() {
         return;
     }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
     unsafe {
         cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, ABOUT_TEXT_X, 18, ABOUT_TEXT_W, 20, 0);
-        cb.add("STATIC", if vi { "Bộ gõ tiếng Việt cho Windows" } else { "Vietnamese Input Method for Windows" }, SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
-        cb.add("STATIC", if vi { "Viết lại từ UniKey 4.6 RC2." } else { "Rewritten from UniKey 4.6 RC2." }, SS_LEFT, 0, 18, 70, 374, 20, 0);
-        cb.add("STATIC", if vi { "Dự án độc lập, không liên kết với UniKey." } else { "Independent project, not affiliated with UniKey." }, SS_LEFT, 0, 18, 90, 374, 20, 0);
+        cb.add_tr("STATIC", "Bộ gõ tiếng Việt cho Windows", "Vietnamese Input Method for Windows", SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
+        cb.add_tr("STATIC", "Viết lại từ UniKey 4.6 RC2.", "Rewritten from UniKey 4.6 RC2.", SS_LEFT, 0, 18, 70, 374, 20, 0);
+        cb.add_tr("STATIC", "Dự án độc lập, không liên kết với UniKey.", "Independent project, not affiliated with UniKey.", SS_LEFT, 0, 18, 90, 374, 20, 0);
         cb.add("STATIC", "© 2026 Josh Matthew", SS_LEFT, 0, 18, 122, 374, 20, 0);
-        cb.add("STATIC", if vi { "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE." } else { "Free and open source. See LICENSE for license terms." }, SS_LEFT, 0, 18, 142, 374, 20, 0);
-        cb.add("STATIC", if vi { "Xin cảm ơn Phạm Kim Long, tác giả của UniKey." } else { "Thanks to Pham Kim Long, the author of UniKey." }, SS_LEFT, 0, 18, 162, 374, 20, 0);
+        cb.add_tr("STATIC", "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE.", "Free and open source. See LICENSE for license terms.", SS_LEFT, 0, 18, 142, 374, 20, 0);
+        cb.add_tr("STATIC", "Xin cảm ơn Phạm Kim Long, tác giả của UniKey.", "Thanks to Pham Kim Long, the author of UniKey.", SS_LEFT, 0, 18, 162, 374, 20, 0);
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 162, 198, 86, 26, IDC_CLOSE, icons::CHECK_MARK);
     }
     finalize_dialog(hwnd, DialogKind::About, cb);
@@ -2634,7 +2805,16 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 
 #[cfg(test)]
 mod tests {
-    use super::scale_px;
+    use super::{
+        DialogKind, dialog_title, refresh_input_method_combo, scale_px,
+    };
+    use crate::input_method::INPUT_METHODS;
+    use crate::win32::{instance, to_wide};
+    use std::ptr;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CBS_DROPDOWNLIST,
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WS_CHILD,
+    };
 
     #[test]
     fn scale_px_scales_symmetrically_and_handles_zero_dpi() {
@@ -2650,5 +2830,94 @@ mod tests {
         assert_eq!(scale_px(0, 192), 0);
         assert_eq!(scale_px(1, 144), 2);
         assert_eq!(scale_px(-1, 144), -2);
+    }
+
+    #[test]
+    fn dialog_titles_translate_secondary_dialogs_only() {
+        assert_eq!(dialog_title(DialogKind::Config, true), None);
+        assert_eq!(dialog_title(DialogKind::Config, false), None);
+        for kind in [
+            DialogKind::Toolkit,
+            DialogKind::Macro,
+            DialogKind::Quirk,
+            DialogKind::KeyMap,
+            DialogKind::About,
+        ] {
+            let vi = dialog_title(kind, true).expect("vi title");
+            let en = dialog_title(kind, false).expect("en title");
+            assert_ne!(vi, en);
+            assert!(!vi.is_empty());
+            assert!(!en.is_empty());
+        }
+    }
+
+    #[test]
+    fn refresh_input_method_combo_preserves_selection_and_updates_labels() {
+        let read_item = |cb, idx: usize| -> String {
+            let len = unsafe { SendMessageW(cb, CB_GETLBTEXTLEN, idx, 0) };
+            assert!(len >= 0);
+            let mut buf = vec![0u16; len as usize + 1];
+            unsafe { SendMessageW(cb, CB_GETLBTEXT, idx, buf.as_mut_ptr() as isize) };
+            crate::win32::from_wide(&buf)
+        };
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let cb = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("COMBOBOX").as_ptr(),
+                ptr::null(),
+                WS_CHILD | CBS_DROPDOWNLIST as u32,
+                0,
+                0,
+                100,
+                100,
+                parent,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!cb.is_null());
+
+        let user_idx = INPUT_METHODS
+            .iter()
+            .position(|&(m, _)| m == crate::input_method::InputMethodId::UserDefined)
+            .expect("UserDefined method");
+        unsafe {
+            refresh_input_method_combo(cb, false, true);
+            assert_eq!(SendMessageW(cb, CB_GETCOUNT, 0, 0) as usize, INPUT_METHODS.len());
+            SendMessageW(cb, CB_SETCURSEL, user_idx, 0);
+
+            refresh_input_method_combo(cb, true, true);
+            assert_eq!(SendMessageW(cb, CB_GETCURSEL, 0, 0) as usize, user_idx);
+            assert_eq!(read_item(cb, user_idx), "Tự định nghĩa");
+
+            refresh_input_method_combo(cb, false, true);
+            assert_eq!(SendMessageW(cb, CB_GETCURSEL, 0, 0) as usize, user_idx);
+            assert_eq!(read_item(cb, user_idx), INPUT_METHODS[user_idx].1);
+
+            SendMessageW(cb, CB_SETCURSEL, 0, 0);
+            refresh_input_method_combo(cb, true, false);
+            assert_eq!(SendMessageW(cb, CB_GETCOUNT, 0, 0) as usize, INPUT_METHODS.len() - 1);
+            assert_eq!(SendMessageW(cb, CB_GETCURSEL, 0, 0), 0);
+
+            DestroyWindow(parent);
+        }
     }
 }
