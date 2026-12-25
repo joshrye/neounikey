@@ -1672,6 +1672,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     save_config(&def);
                     ui_lock().lock().unwrap().pref = def.clone();
                     reset_quirk_editor(&def.quirk_processes);
+                    reset_macro_editor(def.auto_upcase_macro);
                     if need_restart_prompt && prompt_admin_restart(hwnd, vi) {
                         return 0;
                     }
@@ -2063,6 +2064,13 @@ unsafe fn refresh_macro_list(hwnd: HWND) {
     for item in ui.macro_edit.items() {
         let (k, v) = MacroTable::item_as_utf8(item);
         unsafe { lb_add(lb, &format!("{k}\t{v}")) };
+    }
+}
+
+fn reset_macro_editor(auto_upcase: bool) {
+    let macro_hwnd = ui_lock().lock().unwrap().macro_dlg.hwnd;
+    if !macro_hwnd.is_null() && unsafe { IsWindow(macro_hwnd) != 0 } {
+        unsafe { set_chk(macro_hwnd, IDC_MC_AUTOUP, auto_upcase) };
     }
 }
 
@@ -2871,11 +2879,12 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 #[cfg(test)]
 mod tests {
     use super::{
-        DLGC_WANTMESSAGE, DialogKind, ENTER_ADD_SUBCLASS_ID, ES_AUTOHSCROLL, HMENU, IDC_MC_ADD,
-        IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_EDIT, IDC_QK_LIST, LPARAM, LRESULT, MSG,
-        VK_RETURN, VK_TAB, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN,
-        dialog_title, enter_to_command_subclass, get_window_text, refresh_input_method_combo,
-        reset_quirk_editor, scale_px, set_window_text, ui_lock,
+        BS_AUTOCHECKBOX, DLGC_WANTMESSAGE, DialogKind, ENTER_ADD_SUBCLASS_ID, ES_AUTOHSCROLL,
+        HMENU, IDC_MC_ADD, IDC_MC_AUTOUP, IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_EDIT,
+        IDC_QK_LIST, LPARAM, LRESULT, MSG, VK_RETURN, VK_TAB, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
+        WM_GETDLGCODE, WM_KEYDOWN, dialog_title, enter_to_command_subclass, get_chk,
+        get_window_text, refresh_input_method_combo, reset_macro_editor, reset_quirk_editor,
+        scale_px, set_chk, set_window_text, ui_lock,
     };
     use crate::input_method::INPUT_METHODS;
     use crate::win32::{instance, to_wide};
@@ -3169,6 +3178,61 @@ mod tests {
             ui.quirk.hwnd = prev_hwnd;
             ui.quirk_edit = prev_edit;
         }
+        unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn reset_macro_editor_updates_auto_upcase_checkbox() {
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let chk = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("BUTTON").as_ptr(),
+                ptr::null(),
+                WS_CHILD | BS_AUTOCHECKBOX as WINDOW_STYLE,
+                0,
+                0,
+                100,
+                20,
+                parent,
+                IDC_MC_AUTOUP as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!chk.is_null());
+        let prev_hwnd = {
+            let mut ui = ui_lock().lock().unwrap();
+            std::mem::replace(&mut ui.macro_dlg.hwnd, parent)
+        };
+        unsafe {
+            set_chk(parent, IDC_MC_AUTOUP, false);
+            assert!(!get_chk(parent, IDC_MC_AUTOUP));
+
+            reset_macro_editor(true);
+            assert!(get_chk(parent, IDC_MC_AUTOUP));
+
+            reset_macro_editor(false);
+            assert!(!get_chk(parent, IDC_MC_AUTOUP));
+        }
+
+        ui_lock().lock().unwrap().macro_dlg.hwnd = prev_hwnd;
         unsafe { DestroyWindow(parent) };
     }
 }
