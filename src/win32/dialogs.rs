@@ -1052,6 +1052,53 @@ unsafe fn get_dlg_item(parent: HWND, id: usize) -> HWND {
     unsafe { GetDlgItem(parent, id as i32) }
 }
 
+fn ui_vi() -> bool {
+    hooks::get_pref_snapshot().viet_gui
+}
+
+fn input_method_label(mid: InputMethodId, fallback: &'static str, vi: bool) -> &'static str {
+    if !vi {
+        return fallback;
+    }
+    match mid {
+        InputMethodId::UserDefined => "Tự định nghĩa",
+        InputMethodId::SimpleTelex => "Telex giản lược",
+        _ => fallback,
+    }
+}
+
+fn text_file_filters(vi: bool) -> [(&'static str, &'static str); 2] {
+    if vi {
+        [("Văn bản thuần (*.txt)", "*.txt"), ("Tất cả tệp (*.*)", "*.*")]
+    } else {
+        [("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]
+    }
+}
+
+fn toolkit_file_filters(vi: bool) -> [(&'static str, &'static str); 3] {
+    if vi {
+        [
+            ("Văn bản thuần (*.txt)", "*.txt"),
+            ("Định dạng Rich Text (*.rtf)", "*.rtf"),
+            ("Tất cả tệp (*.*)", "*.*"),
+        ]
+    } else {
+        [
+            ("Plain text (*.txt)", "*.txt"),
+            ("Rich Text Format (*.rtf)", "*.rtf"),
+            ("All files (*.*)", "*.*"),
+        ]
+    }
+}
+
+fn exe_file_filters(vi: bool) -> [(&'static str, &'static str); 2] {
+    if vi {
+        [("Tệp thực thi (*.exe)", "*.exe"), ("Tất cả tệp (*.*)", "*.*")]
+    } else {
+        [("Executable (*.exe)", "*.exe"), ("All files (*.*)", "*.*")]
+    }
+}
+
 // ============================================================================
 // Main Control Panel Dialog
 // ============================================================================
@@ -1104,7 +1151,7 @@ pub fn show_config_dialog() {
         let cb_im = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 114, 58, 210, 160, IDC_INPUTMETHOD);
         let mut im_idx = 0;
         for (i, &(mid, name)) in INPUT_METHODS.iter().enumerate() {
-            cb_add(cb_im, name);
+            cb_add(cb_im, input_method_label(mid, name, vi));
             if mid as i32 == pref.input_method {
                 im_idx = i;
             }
@@ -1426,7 +1473,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                                 } else {
                                     "Failed to configure admin task in Task Scheduler:"
                                 };
-                                msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
+                                msg_box(hwnd, &format!("{prefix}\n{e}"), if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                             }
                         }
                     } else if !def.run_as_admin && prev.run_as_admin {
@@ -1437,7 +1484,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             }
                             AdminOpResult::Failed(e) => {
                                 def.run_as_admin = true;
-                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                                msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                             }
                         }
                     }
@@ -1480,7 +1527,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                             } else {
                                 "Failed to configure admin task in Task Scheduler:"
                             };
-                            msg_box(hwnd, &format!("{prefix}\n{e}"), "Error", MB_ICONERROR);
+                            msg_box(hwnd, &format!("{prefix}\n{e}"), if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                         }
                     }
                     return 0;
@@ -1533,9 +1580,10 @@ pub fn show_toolkit_dialog() {
         }
         return;
     }
+    let vi = pref.viet_gui;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyToolkitDlg",
-        "UniKey Toolkit",
+        if vi { "Công cụ chuyển mã" } else { "UniKey Toolkit" },
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         TOOLKIT_W,
@@ -1546,44 +1594,44 @@ pub fn show_toolkit_dialog() {
     }
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
-        cb.add("BUTTON", "Character set", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
-        cb.add("STATIC", "Source:", SS_LEFT, 0, 22, 34, 68, 20, 0);
+        cb.add("BUTTON", if vi { "Bảng mã" } else { "Character set" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
+        cb.add("STATIC", if vi { "Nguồn:" } else { "Source:" }, SS_LEFT, 0, 22, 34, 68, 20, 0);
         let cb_src = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 96, 30, 166, 200, IDC_TK_SRC);
         for &(_, name) in INPUT_CHARSETS {
             cb_add(cb_src, name);
         }
         SendMessageW(cb_src, CB_SETCURSEL, pref.in_conv_charset.max(0) as usize, 0);
 
-        cb.add("STATIC", "Destination:", SS_LEFT, 0, 22, 62, 68, 20, 0);
+        cb.add("STATIC", if vi { "Đích:" } else { "Destination:" }, SS_LEFT, 0, 22, 62, 68, 20, 0);
         let cb_dst = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 96, 58, 166, 200, IDC_TK_DST);
         for &(_, name) in OUTPUT_CHARSETS {
             cb_add(cb_dst, name);
         }
         SendMessageW(cb_dst, CB_SETCURSEL, pref.out_conv_charset.max(0) as usize, 0);
-        cb.add_with_icon("BUTTON", "Swap charset", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 96, 92, 118, 26, IDC_TK_SWAP, icons::SWITCH);
+        cb.add_with_icon("BUTTON", if vi { "Đảo bảng mã" } else { "Swap charset" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 96, 92, 118, 26, IDC_TK_SWAP, icons::SWITCH);
 
-        cb.add("BUTTON", "Options", BS_GROUPBOX as WINDOW_STYLE, 0, 282, 10, 174, 122, 0);
-        cb.add("BUTTON", "To upper case", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 30, 154, 18, IDC_TK_UPPER);
-        cb.add("BUTTON", "To lower case", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 50, 154, 18, IDC_TK_LOWER);
-        cb.add("BUTTON", "Remove tone marks", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 70, 154, 18, IDC_TK_NOTONE);
-        cb.add("BUTTON", "Do not use rich text", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 90, 154, 18, IDC_TK_NORTF);
-        cb.add("BUTTON", "Use minimal font set", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 110, 154, 18, IDC_TK_MINFONT);
+        cb.add("BUTTON", if vi { "Lựa chọn" } else { "Options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 282, 10, 174, 122, 0);
+        cb.add("BUTTON", if vi { "Sang chữ hoa" } else { "To upper case" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 30, 154, 18, IDC_TK_UPPER);
+        cb.add("BUTTON", if vi { "Sang chữ thường" } else { "To lower case" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 50, 154, 18, IDC_TK_LOWER);
+        cb.add("BUTTON", if vi { "Loại bỏ dấu" } else { "Remove tone marks" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 70, 154, 18, IDC_TK_NOTONE);
+        cb.add("BUTTON", if vi { "Không dùng rich text" } else { "Do not use rich text" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 90, 154, 18, IDC_TK_NORTF);
+        cb.add("BUTTON", if vi { "Dùng ít font nhất" } else { "Use minimal font set" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 294, 110, 154, 18, IDC_TK_MINFONT);
 
-        cb.add("BUTTON", "Convert clipboard", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 14, 142, 160, 22, IDC_TK_CLIP);
+        cb.add("BUTTON", if vi { "Chuyển mã clipboard" } else { "Convert clipboard" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 14, 142, 200, 22, IDC_TK_CLIP);
         set_chk(hwnd, IDC_TK_CLIP, pref.clipboard_convert);
 
-        cb.add("BUTTON", "File", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 172, 444, 100, 0);
-        cb.add("STATIC", "Input:", SS_LEFT, 0, 22, 198, 52, 20, 0);
+        cb.add("BUTTON", if vi { "Tệp tin" } else { "File" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 172, 444, 100, 0);
+        cb.add("STATIC", if vi { "Nguồn:" } else { "Input:" }, SS_LEFT, 0, 22, 198, 52, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 194, 316, 22, IDC_TK_IN_EDIT);
         cb.add_icon_only(icons::FOLDER_OPEN, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 400, 193, 44, 24, IDC_TK_IN_BROWSE);
 
-        cb.add("STATIC", "Output:", SS_LEFT, 0, 22, 228, 52, 20, 0);
+        cb.add("STATIC", if vi { "Đích:" } else { "Output:" }, SS_LEFT, 0, 22, 228, 52, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 78, 224, 316, 22, IDC_TK_OUT_EDIT);
         cb.add_icon_only(icons::FOLDER_OPEN, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 400, 223, 44, 24, IDC_TK_OUT_BROWSE);
-        cb.add("STATIC", "Only plain text and Rich Text Format are supported", SS_LEFT, 0, 78, 250, 320, 18, 0);
+        cb.add("STATIC", if vi { "Chỉ hỗ trợ văn bản thuần và định dạng Rich Text" } else { "Only plain text and Rich Text Format are supported" }, SS_LEFT, 0, 78, 250, 366, 18, 0);
 
-        cb.add_with_icon("BUTTON", "Convert", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
-        cb.add_with_icon("BUTTON", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
+        cb.add_with_icon("BUTTON", if vi { "Chuyển mã" } else { "Convert" }, BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
+        cb.add_with_icon("BUTTON", if vi { "Đóng" } else { "Close" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
 
         let file_en = i32::from(!pref.clipboard_convert);
         for cid in [IDC_TK_IN_EDIT, IDC_TK_IN_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_OUT_BROWSE] {
@@ -1649,31 +1697,39 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     return 0;
                 }
                 IDC_TK_IN_BROWSE => {
+                    let vi = ui_vi();
                     if let Some(path) = open_file_dialog(
                         hwnd,
-                        "Select input file",
-                        &[("Plain text (*.txt)", "*.txt"), ("Rich Text Format (*.rtf)", "*.rtf"), ("All files (*.*)", "*.*")],
+                        if vi { "Chọn tệp nguồn" } else { "Select input file" },
+                        &toolkit_file_filters(vi),
                     ) {
                         unsafe { set_window_text(get_dlg_item(hwnd, IDC_TK_IN_EDIT), &path) };
                     }
                     return 0;
                 }
                 IDC_TK_OUT_BROWSE => {
+                    let vi = ui_vi();
                     if let Some(path) = save_file_dialog(
                         hwnd,
-                        "Select output file",
+                        if vi { "Chọn tệp đích" } else { "Select output file" },
                         "txt",
-                        &[("Plain text (*.txt)", "*.txt"), ("Rich Text Format (*.rtf)", "*.rtf"), ("All files (*.*)", "*.*")],
+                        &toolkit_file_filters(vi),
                     ) {
                         unsafe { set_window_text(get_dlg_item(hwnd, IDC_TK_OUT_EDIT), &path) };
                     }
                     return 0;
                 }
                 IDC_TK_CONVERT => {
+                    let vi = ui_vi();
                     let s = unsafe { SendMessageW(get_dlg_item(hwnd, IDC_TK_SRC), CB_GETCURSEL, 0, 0) } as usize;
                     let d = unsafe { SendMessageW(get_dlg_item(hwnd, IDC_TK_DST), CB_GETCURSEL, 0, 0) } as usize;
                     let (Some(&(in_cs, _)), Some(&(out_cs, _))) = (INPUT_CHARSETS.get(s), OUTPUT_CHARSETS.get(d)) else {
-                        msg_box(hwnd, "You must specify input and output charsets", "Invalid operation", MB_ICONWARNING);
+                        msg_box(
+                            hwnd,
+                            if vi { "Bạn phải chọn bảng mã nguồn và bảng mã đích" } else { "You must specify input and output charsets" },
+                            if vi { "Thao tác không hợp lệ" } else { "Invalid operation" },
+                            MB_ICONWARNING,
+                        );
                         return 0;
                     };
                     let opts = ConvertOptions {
@@ -1692,20 +1748,34 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     hooks::update_pref(&pref);
                     save_config(&pref);
 
+                    let err_cap = if vi { "Lỗi" } else { "Error" };
+                    let ok_msg = if vi { "Chuyển mã thành công" } else { "Successfully converted" };
+                    let ok_cap = if vi { "Kết quả" } else { "Result" };
+                    let invalid_cap = if vi { "Thao tác không hợp lệ" } else { "Invalid operation" };
                     if pref.clipboard_convert {
                         match convert_clipboard(hwnd, in_cs, out_cs, opts) {
-                            Ok(()) => msg_box(hwnd, "Successfully converted", "Result", MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
+                            Ok(()) => msg_box(hwnd, ok_msg, ok_cap, MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, &e, err_cap, MB_ICONERROR),
                         };
                     } else {
                         let in_p = unsafe { get_window_text(get_dlg_item(hwnd, IDC_TK_IN_EDIT)) };
                         let out_p = unsafe { get_window_text(get_dlg_item(hwnd, IDC_TK_OUT_EDIT)) };
                         if in_p.is_empty() {
-                            msg_box(hwnd, "You must provide an input file", "Invalid operation", MB_ICONWARNING);
+                            msg_box(
+                                hwnd,
+                                if vi { "Bạn phải chọn tệp nguồn" } else { "You must provide an input file" },
+                                invalid_cap,
+                                MB_ICONWARNING,
+                            );
                             return 0;
                         }
                         if out_p.is_empty() {
-                            msg_box(hwnd, "You must provide an output file", "Invalid operation", MB_ICONWARNING);
+                            msg_box(
+                                hwnd,
+                                if vi { "Bạn phải chọn tệp đích" } else { "You must provide an output file" },
+                                invalid_cap,
+                                MB_ICONWARNING,
+                            );
                             return 0;
                         }
                         let is_rtf = !opts.no_rich_text && in_p.to_ascii_uppercase().ends_with(".RTF");
@@ -1715,8 +1785,8 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                             convert_file(in_cs, out_cs, Path::new(&in_p), Path::new(&out_p), opts)
                         };
                         match res {
-                            Ok(()) => msg_box(hwnd, "Successfully converted", "Result", MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, e.message(), "Error", MB_ICONERROR),
+                            Ok(()) => msg_box(hwnd, ok_msg, ok_cap, MB_ICONINFORMATION),
+                            Err(e) => msg_box(hwnd, e.message(), err_cap, MB_ICONERROR),
                         };
                     }
                     return 0;
@@ -1761,9 +1831,10 @@ pub fn show_macro_dialog() {
         }
         return;
     }
+    let vi = pref.viet_gui;
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyMacroDlg",
-        "Macro Definition",
+        if vi { "Bảng gõ tắt" } else { "Macro Definition" },
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         MACRO_W,
@@ -1774,21 +1845,21 @@ pub fn show_macro_dialog() {
     }
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
-        cb.add("STATIC", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
-        cb.add("STATIC", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
+        cb.add("STATIC", if vi { "Thay thế:" } else { "Replace:" }, SS_LEFT, 0, 12, 10, 80, 18, 0);
+        cb.add("STATIC", if vi { "Bằng:  (Unicode)" } else { "With:  (Unicode)" }, SS_LEFT, 0, 104, 10, 260, 18, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 104, 30, 290, 22, IDC_MC_VAL);
 
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 382, 190, IDC_MC_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
-        cb.add_with_icon("BUTTON", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
-        cb.add_with_icon("BUTTON", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 224, 94, 26, IDC_MC_DEL, icons::DELETE);
+        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
+        cb.add_with_icon("BUTTON", if vi { "Mở tệp..." } else { "Load file..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
+        cb.add_with_icon("BUTTON", if vi { "Lưu tệp..." } else { "Save as..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
+        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
+        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 224, 94, 26, IDC_MC_DEL, icons::DELETE);
 
-        cb.add("BUTTON", "Auto upcase according to case of macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 360, 20, IDC_MC_AUTOUP);
+        cb.add("BUTTON", if vi { "Tự động viết hoa theo chữ gõ tắt" } else { "Auto upcase according to case of macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 440, 20, IDC_MC_AUTOUP);
         set_chk(hwnd, IDC_MC_AUTOUP, pref.auto_upcase_macro);
         refresh_macro_list(hwnd);
     }
@@ -1860,7 +1931,12 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     return 0;
                 }
                 IDC_MC_LOAD_FILE => {
-                    if let Some(p) = open_file_dialog(hwnd, "Load macro file", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                    let vi = ui_vi();
+                    if let Some(p) = open_file_dialog(
+                        hwnd,
+                        if vi { "Mở tệp gõ tắt" } else { "Load macro file" },
+                        &text_file_filters(vi),
+                    ) {
                         let mut mt = MacroTable::new();
                         match mt.load_from_file(Path::new(&p)) {
                             Ok(()) => {
@@ -1868,19 +1944,34 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                                 unsafe { refresh_macro_list(hwnd) };
                             }
                             Err(e) => {
-                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                                msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                             }
                         }
                     }
                     return 0;
                 }
                 IDC_MC_SAVE_FILE => {
-                    if let Some(p) = save_file_dialog(hwnd, "Save macro file", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                    let vi = ui_vi();
+                    if let Some(p) = save_file_dialog(
+                        hwnd,
+                        if vi { "Lưu tệp gõ tắt" } else { "Save macro file" },
+                        "txt",
+                        &text_file_filters(vi),
+                    ) {
                         let mt = ui_lock().lock().unwrap().macro_edit.clone();
                         match mt.save_to_file(Path::new(&p)) {
-                            Ok(()) => msg_box(hwnd, &format!("Successfully saved to file {p}"), "Information", MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
-                        };
+                            Ok(()) => {
+                                let msg = if vi {
+                                    format!("Đã lưu thành công vào tệp {p}")
+                                } else {
+                                    format!("Successfully saved to file {p}")
+                                };
+                                msg_box(hwnd, &msg, if vi { "Thông báo" } else { "Information" }, MB_ICONINFORMATION);
+                            }
+                            Err(e) => {
+                                msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
+                            }
+                        }
                     }
                     return 0;
                 }
@@ -1888,8 +1979,9 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     let auto_up = unsafe { get_chk(hwnd, IDC_MC_AUTOUP) };
                     let mt = ui_lock().lock().unwrap().macro_edit.clone();
                     let p = default_macro_path();
+                    let vi = ui_vi();
                     if let Err(e) = mt.save_to_file(&p) {
-                        msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                        msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                         return 0;
                     }
                     let mut pref = hooks::get_pref_snapshot();
@@ -2091,7 +2183,7 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     if let Some(p) = open_file_dialog(
                         hwnd,
                         if vi { "Chọn tệp thực thi" } else { "Select executable" },
-                        &[("Executable (*.exe)", "*.exe"), ("All files (*.*)", "*.*")],
+                        &exe_file_filters(vi),
                     ) {
                         if let Some(norm) = normalize_quirk_process(&p) {
                             unsafe { set_window_text(get_dlg_item(hwnd, IDC_QK_EDIT), &norm) };
@@ -2200,9 +2292,10 @@ pub fn show_keymap_dialog() {
         }
         return;
     }
+    let vi = ui_vi();
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyKeyMapDlg",
-        "User-defined Input Method",
+        if vi { "Định nghĩa kiểu gõ" } else { "User-defined Input Method" },
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         0,
         KEYMAP_W,
@@ -2213,38 +2306,38 @@ pub fn show_keymap_dialog() {
     }
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
-        cb.add("BUTTON", "Built-in input methods", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
-        cb.add("BUTTON", "Load this method", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
+        cb.add("BUTTON", if vi { "Kiểu gõ có sẵn" } else { "Built-in input methods" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
+        cb.add("BUTTON", if vi { "Nạp kiểu gõ này" } else { "Load this method" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
         let cb_bi = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 152, 32, 188, 160, IDC_KM_BUILTIN);
         for &(mid, name) in INPUT_METHODS {
             if mid != InputMethodId::UserDefined {
-                cb_add(cb_bi, name);
+                cb_add(cb_bi, input_method_label(mid, name, vi));
             }
         }
         SendMessageW(cb_bi, CB_SETCURSEL, 0, 0);
 
-        cb.add("BUTTON", "Key definition", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 74, 340, 86, 0);
+        cb.add("BUTTON", if vi { "Định nghĩa phím" } else { "Key definition" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 74, 340, 86, 0);
         let cb_act = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 22, 96, 318, 220, IDC_KM_ACTION);
         for cmd in KEY_COMMANDS {
             cb_add(cb_act, cmd.name);
         }
         SendMessageW(cb_act, CB_SETCURSEL, 0, 0);
-        cb.add("STATIC", "Key:", SS_LEFT, 0, 22, 128, 36, 20, 0);
+        cb.add("STATIC", if vi { "Phím:" } else { "Key:" }, SS_LEFT, 0, 22, 128, 36, 20, 0);
         cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 62, 125, 48, 22, IDC_KM_KEY);
-        cb.add_with_icon("BUTTON", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD, icons::ADD);
-        cb.add_with_icon("BUTTON", "Change", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE, icons::EDIT);
+        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD, icons::ADD);
+        cb.add_with_icon("BUTTON", if vi { "Thay đổi" } else { "Change" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE, icons::EDIT);
 
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 170, 340, 210, IDC_KM_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon("BUTTON", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL, icons::CANCEL);
-        cb.add_with_icon("BUTTON", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE, icons::FOLDER_OPEN);
-        cb.add_with_icon("BUTTON", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE, icons::SAVE);
-        cb.add_with_icon("BUTTON", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL, icons::DELETE);
-        cb.add_with_icon("BUTTON", "Delete all", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 352, 94, 26, IDC_KM_DEL_ALL, icons::CLEAR);
+        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL, icons::CANCEL);
+        cb.add_with_icon("BUTTON", if vi { "Mở tệp..." } else { "Load file..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE, icons::FOLDER_OPEN);
+        cb.add_with_icon("BUTTON", if vi { "Lưu tệp..." } else { "Save as..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE, icons::SAVE);
+        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL, icons::DELETE);
+        cb.add_with_icon("BUTTON", if vi { "Xóa tất cả" } else { "Delete all" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 352, 94, 26, IDC_KM_DEL_ALL, icons::CLEAR);
 
-        cb.add_with_icon("BUTTON", "Move up", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 392, 110, 26, IDC_KM_UP, icons::UP);
-        cb.add_with_icon("BUTTON", "Move down", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 134, 392, 110, 26, IDC_KM_DOWN, icons::DOWN);
+        cb.add_with_icon("BUTTON", if vi { "Chuyển lên" } else { "Move up" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 392, 122, 26, IDC_KM_UP, icons::UP);
+        cb.add_with_icon("BUTTON", if vi { "Chuyển xuống" } else { "Move down" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 146, 392, 122, 26, IDC_KM_DOWN, icons::DOWN);
         refresh_keymap_list(hwnd);
     }
     finalize_dialog(hwnd, DialogKind::KeyMap, cb);
@@ -2368,34 +2461,55 @@ unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     return 0;
                 }
                 IDC_KM_LOAD_FILE => {
-                    if let Some(p) = open_file_dialog(hwnd, "Load user-defined key mapping file", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                    let vi = ui_vi();
+                    if let Some(p) = open_file_dialog(
+                        hwnd,
+                        if vi { "Mở tệp định nghĩa kiểu gõ" } else { "Load user-defined key mapping file" },
+                        &text_file_filters(vi),
+                    ) {
                         match load_keymap_file(Path::new(&p)) {
                             Ok(entries) => {
                                 ui_lock().lock().unwrap().keymap_edit = entries;
                                 unsafe { refresh_keymap_list(hwnd) };
                             }
                             Err(e) => {
-                                msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                                msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                             }
                         }
                     }
                     return 0;
                 }
                 IDC_KM_SAVE_FILE => {
-                    if let Some(p) = save_file_dialog(hwnd, "Save user-defined key mapping", "txt", &[("Plain text (*.txt)", "*.txt"), ("All files (*.*)", "*.*")]) {
+                    let vi = ui_vi();
+                    if let Some(p) = save_file_dialog(
+                        hwnd,
+                        if vi { "Lưu tệp định nghĩa kiểu gõ" } else { "Save user-defined key mapping" },
+                        "txt",
+                        &text_file_filters(vi),
+                    ) {
                         let entries = ui_lock().lock().unwrap().keymap_edit.clone();
                         match save_keymap_file(Path::new(&p), &entries) {
-                            Ok(()) => msg_box(hwnd, &format!("Successfully saved to file {p}"), "Information", MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, &e, "Error", MB_ICONERROR),
-                        };
+                            Ok(()) => {
+                                let msg = if vi {
+                                    format!("Đã lưu thành công vào tệp {p}")
+                                } else {
+                                    format!("Successfully saved to file {p}")
+                                };
+                                msg_box(hwnd, &msg, if vi { "Thông báo" } else { "Information" }, MB_ICONINFORMATION);
+                            }
+                            Err(e) => {
+                                msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
+                            }
+                        }
                     }
                     return 0;
                 }
                 IDC_CLOSE => {
                     let entries = ui_lock().lock().unwrap().keymap_edit.clone();
                     let p = default_keymap_path();
+                    let vi = ui_vi();
                     if let Err(e) = save_keymap_file(&p, &entries) {
-                        msg_box(hwnd, &e, "Error", MB_ICONERROR);
+                        msg_box(hwnd, &e, if vi { "Lỗi" } else { "Error" }, MB_ICONERROR);
                         return 0;
                     }
                     hooks::reload_user_keymap(&p);
@@ -2436,9 +2550,10 @@ pub fn show_about_dialog() {
         }
         return;
     }
+    let vi = ui_vi();
     let (hwnd, dpi, font) = create_dialog_window(
         "NeoUnikeyAboutDlg",
-        "About NeoUnikey",
+        if vi { "Thông tin về NeoUnikey" } else { "About NeoUnikey" },
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         WS_EX_DLGMODALFRAME,
         ABOUT_W,
@@ -2450,12 +2565,12 @@ pub fn show_about_dialog() {
     let mut cb = CtrlBuilder::new(hwnd, font, dpi);
     unsafe {
         cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, ABOUT_TEXT_X, 18, ABOUT_TEXT_W, 20, 0);
-        cb.add("STATIC", "Bộ gõ tiếng Việt cho Windows", SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
-        cb.add("STATIC", "Viết lại từ UniKey 4.6 RC2.", SS_LEFT, 0, 18, 70, 374, 20, 0);
-        cb.add("STATIC", "Dự án độc lập, không liên kết với UniKey.", SS_LEFT, 0, 18, 90, 374, 20, 0);
+        cb.add("STATIC", if vi { "Bộ gõ tiếng Việt cho Windows" } else { "Vietnamese Input Method for Windows" }, SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
+        cb.add("STATIC", if vi { "Viết lại từ UniKey 4.6 RC2." } else { "Rewritten from UniKey 4.6 RC2." }, SS_LEFT, 0, 18, 70, 374, 20, 0);
+        cb.add("STATIC", if vi { "Dự án độc lập, không liên kết với UniKey." } else { "Independent project, not affiliated with UniKey." }, SS_LEFT, 0, 18, 90, 374, 20, 0);
         cb.add("STATIC", "© 2026 Josh Matthew", SS_LEFT, 0, 18, 122, 374, 20, 0);
-        cb.add("STATIC", "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE.", SS_LEFT, 0, 18, 142, 374, 20, 0);
-        cb.add("STATIC", "Xin cảm ơn Phạm Kim Long, tác giả của UniKey.", SS_LEFT, 0, 18, 162, 374, 20, 0);
+        cb.add("STATIC", if vi { "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE." } else { "Free and open source. See LICENSE for license terms." }, SS_LEFT, 0, 18, 142, 374, 20, 0);
+        cb.add("STATIC", if vi { "Xin cảm ơn Phạm Kim Long, tác giả của UniKey." } else { "Thanks to Pham Kim Long, the author of UniKey." }, SS_LEFT, 0, 18, 162, 374, 20, 0);
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 162, 198, 86, 26, IDC_CLOSE, icons::CHECK_MARK);
     }
     finalize_dialog(hwnd, DialogKind::About, cb);
