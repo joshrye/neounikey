@@ -4,6 +4,7 @@
 //! - Main Control Panel (`CKeyDlg` / `CExpandDialog`)
 //! - Toolkit Converter (`CToolkitDlg`)
 //! - Macro Editor (`CMacroDlg`)
+//! - Autocomplete Fix Process List Editor (`NeoUnikeyQuirkDlg`)
 //! - User-defined KeyMap Editor (`CKeyMapDlg`)
 //! - About Dialog (`CAboutDlg`)
 
@@ -54,7 +55,10 @@ use crate::charsets::{
     ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS, TYPING_CHARSETS, convert_file,
     swap_charset_indices,
 };
-use crate::config::{SwitchHotkey, UserPref, default_keymap_path, default_macro_path, save_config};
+use crate::config::{
+    SwitchHotkey, UserPref, default_keymap_path, default_macro_path, default_quirk_processes,
+    normalize_quirk_process, normalize_quirk_processes, save_config,
+};
 use crate::input_method::{
     INPUT_METHODS, InputMethodId, KeyMapEntry, builtin_keymap_entries, load_keymap_file,
     save_keymap_file,
@@ -94,6 +98,7 @@ const IDC_SOUND_SWITCH: usize = 1119;
 const IDC_MACRO_EN: usize = 1046;
 const IDC_ALWAYS_MACRO: usize = 1113;
 const IDC_MACRO_BTN: usize = 1055;
+const IDC_QUIRK_BTN: usize = 1121;
 const IDC_SHOW_DLG: usize = 1001;
 const IDC_AUTO_START: usize = 1040;
 const IDC_RUN_AS_ADMIN: usize = 1120;
@@ -130,6 +135,15 @@ const IDC_MC_SAVE_FILE: usize = 1087;
 const IDC_MC_AUTOUP: usize = 1046;
 const IDC_MC_CANCEL: usize = 2;
 
+// Autocomplete fix process list dialog IDs
+const IDC_QK_EDIT: usize = 1130;
+const IDC_QK_ADD: usize = 1131;
+const IDC_QK_BROWSE: usize = 1132;
+const IDC_QK_LIST: usize = 1133;
+const IDC_QK_DEL: usize = 1134;
+const IDC_QK_DEFAULT: usize = 1135;
+const IDC_QK_CANCEL: usize = 2;
+
 // KeyMap dialog IDs
 const IDC_KM_BUILTIN: usize = 1096;
 const IDC_KM_LOAD_BUILTIN: usize = 1097;
@@ -151,12 +165,14 @@ const HOTKEY_SUBCLASS_ID: usize = 0x4E55_484B; // "NUHK"
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
-const CONFIG_H_EXPANDED: i32 = 442;
+const CONFIG_H_EXPANDED: i32 = 464;
 const CONFIG_H_CONTRACTED: i32 = 130;
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
 const MACRO_W: i32 = 512;
 const MACRO_H: i32 = 290;
+const QUIRK_W: i32 = 470;
+const QUIRK_H: i32 = 290;
 const KEYMAP_W: i32 = 470;
 const KEYMAP_H: i32 = 430;
 const ABOUT_W: i32 = 410;
@@ -172,6 +188,7 @@ enum DialogKind {
     Config,
     Toolkit,
     Macro,
+    Quirk,
     KeyMap,
     About,
 }
@@ -230,12 +247,14 @@ struct UiState {
     config: DialogCtx,
     toolkit: DialogCtx,
     macro_dlg: DialogCtx,
+    quirk: DialogCtx,
     keymap: DialogCtx,
     about: DialogCtx,
     pref: UserPref,
     tk_swap_to_composite: bool,
     hotkey_key_vk: u32,
     macro_edit: MacroTable,
+    quirk_edit: Vec<String>,
     keymap_edit: Vec<KeyMapEntry>,
 }
 
@@ -251,12 +270,14 @@ fn ui_lock() -> &'static Mutex<UiState> {
             config: DialogCtx::default(),
             toolkit: DialogCtx::default(),
             macro_dlg: DialogCtx::default(),
+            quirk: DialogCtx::default(),
             keymap: DialogCtx::default(),
             about: DialogCtx::default(),
             pref: UserPref::default(),
             tk_swap_to_composite: false,
             hotkey_key_vk: 0,
             macro_edit: MacroTable::new(),
+            quirk_edit: Vec::new(),
             keymap_edit: Vec::new(),
         })
     })
@@ -267,6 +288,7 @@ fn dialog_ctx_mut(ui: &mut UiState, kind: DialogKind) -> &mut DialogCtx {
         DialogKind::Config => &mut ui.config,
         DialogKind::Toolkit => &mut ui.toolkit,
         DialogKind::Macro => &mut ui.macro_dlg,
+        DialogKind::Quirk => &mut ui.quirk,
         DialogKind::KeyMap => &mut ui.keymap,
         DialogKind::About => &mut ui.about,
     }
@@ -280,6 +302,7 @@ fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
         ),
         DialogKind::Toolkit => (TOOLKIT_W, TOOLKIT_H),
         DialogKind::Macro => (MACRO_W, MACRO_H),
+        DialogKind::Quirk => (QUIRK_W, QUIRK_H),
         DialogKind::KeyMap => (KEYMAP_W, KEYMAP_H),
         DialogKind::About => (ABOUT_W, ABOUT_H),
     }
@@ -344,6 +367,7 @@ pub fn is_any_dialog_message(msg: &mut MSG) -> bool {
             ui.config.hwnd,
             ui.toolkit.hwnd,
             ui.macro_dlg.hwnd,
+            ui.quirk.hwnd,
             ui.keymap.hwnd,
             ui.about.hwnd,
         ]
@@ -384,6 +408,7 @@ fn register_dialog_classes() {
     register_class("NeoUnikeyConfigDlg", Some(config_wnd_proc), true);
     register_class("NeoUnikeyToolkitDlg", Some(toolkit_wnd_proc), true);
     register_class("NeoUnikeyMacroDlg", Some(macro_wnd_proc), true);
+    register_class("NeoUnikeyQuirkDlg", Some(quirk_wnd_proc), true);
     register_class("NeoUnikeyKeyMapDlg", Some(keymap_wnd_proc), true);
     register_class("NeoUnikeyAboutDlg", Some(about_wnd_proc), false);
 }
@@ -632,6 +657,7 @@ fn rebuild_dialog_icons(kind: DialogKind, palette: theme::ButtonIconPalette) {
             DialogKind::Config => &ui.config,
             DialogKind::Toolkit => &ui.toolkit,
             DialogKind::Macro => &ui.macro_dlg,
+            DialogKind::Quirk => &ui.quirk,
             DialogKind::KeyMap => &ui.keymap,
             DialogKind::About => &ui.about,
         };
@@ -670,6 +696,7 @@ fn refresh_dialog_theme(hwnd: HWND, kind: DialogKind) {
             DialogKind::Config => &ui.config,
             DialogKind::Toolkit => &ui.toolkit,
             DialogKind::Macro => &ui.macro_dlg,
+            DialogKind::Quirk => &ui.quirk,
             DialogKind::KeyMap => &ui.keymap,
             DialogKind::About => &ui.about,
         };
@@ -691,6 +718,7 @@ pub fn refresh_all_dialog_themes() {
             (ui.config.hwnd, DialogKind::Config),
             (ui.toolkit.hwnd, DialogKind::Toolkit),
             (ui.macro_dlg.hwnd, DialogKind::Macro),
+            (ui.quirk.hwnd, DialogKind::Quirk),
             (ui.keymap.hwnd, DialogKind::KeyMap),
             (ui.about.hwnd, DialogKind::About),
         ]
@@ -1125,13 +1153,17 @@ pub fn show_config_dialog() {
         cb.add("BUTTON", if vi { "Bật tiếng chuyển ngôn ngữ" } else { "Beep on language switching" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
 
         // Macro group
-        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 140, 0);
+        cb.add("BUTTON", if vi { "Tùy chọn gõ tắt" } else { "Macro options" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 100, 0);
         cb.add("BUTTON", if vi { "Cho phép gõ tắt" } else { "Enable macro" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
         cb.add("BUTTON", if vi { "Gõ tắt cả khi tắt tiếng Việt" } else { "Allow macro even in off mode" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
         cb.add_with_icon("BUTTON", if vi { "Bảng gõ tắt..." } else { "Macro table..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
 
+        // Autocomplete fix group
+        cb.add("BUTTON", if vi { "Sửa lỗi tự điền" } else { "Autocomplete fix" }, BS_GROUPBOX as WINDOW_STYLE, 0, 12, 356, 234, 56, 0);
+        cb.add_with_icon("BUTTON", if vi { "Cấu hình danh sách..." } else { "Configure list..." }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 378, 180, 23, IDC_QUIRK_BTN, icons::SETTINGS);
+
         // System group
-        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 140, 0);
+        cb.add("BUTTON", if vi { "Hệ thống" } else { "System settings" }, BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 162, 0);
         cb.add("BUTTON", if vi { "Bật hộp thoại khi khởi động" } else { "Show this dialog box at startup" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
         cb.add("BUTTON", if vi { "Khởi động cùng Windows" } else { "Auto-run UniKey at boot time" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
         cb.add("BUTTON", if vi { "Chạy với quyền admin" } else { "Run as admin" }, BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
@@ -1139,10 +1171,10 @@ pub fn show_config_dialog() {
         cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 360, 216, 20, IDC_VIET_GUI);
 
         // Bottom row
-        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 402, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 402, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 402, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 408, 134, 20, 0);
+        cb.add_with_icon("BUTTON", if vi { "Hướng dẫn" } else { "Help" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 424, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon("BUTTON", if vi { "Thông tin" } else { "About" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 424, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 424, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 430, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -1358,6 +1390,10 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 IDC_MACRO_BTN => {
                     show_macro_dialog();
+                    return 0;
+                }
+                IDC_QUIRK_BTN => {
+                    show_quirk_dialog();
                     return 0;
                 }
                 IDC_ABOUT => {
@@ -1879,6 +1915,265 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         }
         WM_DESTROY => {
             destroy_dialog_ctx(DialogKind::Macro);
+            return 0;
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+// ============================================================================
+// Autocomplete Fix Process List Dialog
+// ============================================================================
+
+pub fn show_quirk_dialog() {
+    let existing = ui_lock().lock().unwrap().quirk.hwnd;
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe {
+            ShowWindow(existing, SW_SHOW);
+            SetForegroundWindow(existing);
+            BringWindowToTop(existing);
+        }
+        return;
+    }
+    let pref = hooks::get_pref_snapshot();
+    ui_lock().lock().unwrap().quirk_edit = normalize_quirk_processes(&pref.quirk_processes);
+    let vi = pref.viet_gui;
+    let title = if vi {
+        "Sửa lỗi tự điền - Danh sách tiến trình"
+    } else {
+        "Autocomplete fix - Process list"
+    };
+    let (hwnd, dpi, font) = create_dialog_window(
+        "NeoUnikeyQuirkDlg",
+        title,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        0,
+        QUIRK_W,
+        QUIRK_H,
+    );
+    if hwnd.is_null() {
+        return;
+    }
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi);
+    unsafe {
+        cb.add(
+            "STATIC",
+            if vi {
+                "Tên tiến trình (.exe) cần áp dụng sửa lỗi tự hoàn thành:"
+            } else {
+                "Process names (.exe) using the autocomplete fix:"
+            },
+            SS_LEFT,
+            0,
+            12,
+            10,
+            340,
+            18,
+            0,
+        );
+        cb.add(
+            "EDIT",
+            "",
+            ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP,
+            WS_EX_CLIENTEDGE,
+            12,
+            30,
+            292,
+            22,
+            IDC_QK_EDIT,
+        );
+        cb.add_icon_only(
+            icons::FOLDER_OPEN,
+            BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP,
+            310,
+            29,
+            42,
+            24,
+            IDC_QK_BROWSE,
+        );
+        cb.add(
+            "LISTBOX",
+            "",
+            LBS_NOTIFY as WINDOW_STYLE
+                | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE
+                | WS_VSCROLL
+                | WS_TABSTOP,
+            WS_EX_CLIENTEDGE,
+            12,
+            60,
+            340,
+            190,
+            IDC_QK_LIST,
+        );
+        cb.add(
+            "STATIC",
+            if vi {
+                "Khớp theo tên tiến trình (không phân biệt hoa/thường, không chứa dấu phẩy)."
+            } else {
+                "Matched case-insensitively by process name (commas are not allowed)."
+            },
+            SS_LEFT,
+            0,
+            12,
+            256,
+            446,
+            20,
+            0,
+        );
+
+        cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
+        cb.add_with_icon("BUTTON", if vi { "Hủy" } else { "Cancel" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_QK_CANCEL, icons::CANCEL);
+        cb.add_with_icon("BUTTON", if vi { "Thêm" } else { "Add" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 94, 94, 26, IDC_QK_ADD, icons::ADD);
+        cb.add_with_icon("BUTTON", if vi { "Xóa" } else { "Delete" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 128, 94, 26, IDC_QK_DEL, icons::DELETE);
+        cb.add_with_icon("BUTTON", if vi { "Mặc định" } else { "Default" }, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 190, 94, 26, IDC_QK_DEFAULT, icons::REFRESH);
+        refresh_quirk_list(hwnd);
+    }
+    finalize_dialog(hwnd, DialogKind::Quirk, cb);
+}
+
+unsafe fn refresh_quirk_list(hwnd: HWND) {
+    let lb = unsafe { get_dlg_item(hwnd, IDC_QK_LIST) };
+    unsafe { SendMessageW(lb, LB_RESETCONTENT, 0, 0) };
+    let ui = ui_lock().lock().unwrap();
+    for exe in &ui.quirk_edit {
+        unsafe { lb_add(lb, exe) };
+    }
+}
+
+unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return res;
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, DialogKind::Quirk);
+        return 0;
+    }
+    match msg {
+        WM_COMMAND => {
+            let id = wp & 0xFFFF;
+            let notif = ((wp >> 16) & 0xFFFF) as u32;
+            match id {
+                IDC_QK_ADD => {
+                    let raw = unsafe { get_window_text(get_dlg_item(hwnd, IDC_QK_EDIT)) };
+                    let vi = hooks::get_pref_snapshot().viet_gui;
+                    let Some(norm) = normalize_quirk_process(&raw) else {
+                        let base = raw.trim().trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("");
+                        if base.contains(',') {
+                            let msg = if vi {
+                                "Tên tiến trình không được chứa dấu phẩy (,)."
+                            } else {
+                                "Process name cannot contain a comma (,)."
+                            };
+                            msg_box(hwnd, msg, if vi { "Lỗi" } else { "Invalid name" }, MB_ICONWARNING);
+                        }
+                        return 0;
+                    };
+                    let sel = {
+                        let mut ui = ui_lock().lock().unwrap();
+                        if let Some(pos) = ui.quirk_edit.iter().position(|e| e == &norm) {
+                            pos
+                        } else {
+                            ui.quirk_edit.push(norm);
+                            ui.quirk_edit.len() - 1
+                        }
+                    };
+                    unsafe {
+                        refresh_quirk_list(hwnd);
+                        SendMessageW(get_dlg_item(hwnd, IDC_QK_LIST), LB_SETCURSEL, sel, 0);
+                        set_window_text(get_dlg_item(hwnd, IDC_QK_EDIT), "");
+                    }
+                    return 0;
+                }
+                IDC_QK_BROWSE => {
+                    let vi = hooks::get_pref_snapshot().viet_gui;
+                    if let Some(p) = open_file_dialog(
+                        hwnd,
+                        if vi { "Chọn tệp thực thi" } else { "Select executable" },
+                        &[("Executable (*.exe)", "*.exe"), ("All files (*.*)", "*.*")],
+                    ) {
+                        if let Some(norm) = normalize_quirk_process(&p) {
+                            unsafe { set_window_text(get_dlg_item(hwnd, IDC_QK_EDIT), &norm) };
+                        } else {
+                            let msg = if vi {
+                                "Tên tệp thực thi không hợp lệ (không được chứa dấu phẩy)."
+                            } else {
+                                "Invalid executable name (commas are not allowed)."
+                            };
+                            msg_box(hwnd, msg, if vi { "Lỗi" } else { "Invalid name" }, MB_ICONWARNING);
+                        }
+                    }
+                    return 0;
+                }
+                IDC_QK_DEL => {
+                    let sel = unsafe { SendMessageW(get_dlg_item(hwnd, IDC_QK_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        let next_sel = {
+                            let mut ui = ui_lock().lock().unwrap();
+                            let i = sel as usize;
+                            if i < ui.quirk_edit.len() {
+                                ui.quirk_edit.remove(i);
+                            }
+                            if ui.quirk_edit.is_empty() {
+                                None
+                            } else {
+                                Some(i.min(ui.quirk_edit.len() - 1))
+                            }
+                        };
+                        unsafe {
+                            refresh_quirk_list(hwnd);
+                            if let Some(idx) = next_sel {
+                                SendMessageW(get_dlg_item(hwnd, IDC_QK_LIST), LB_SETCURSEL, idx, 0);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+                IDC_QK_DEFAULT => {
+                    ui_lock().lock().unwrap().quirk_edit = default_quirk_processes();
+                    unsafe { refresh_quirk_list(hwnd) };
+                    return 0;
+                }
+                IDC_QK_LIST if notif == LBN_SELCHANGE => {
+                    let sel = unsafe { SendMessageW(get_dlg_item(hwnd, IDC_QK_LIST), LB_GETCURSEL, 0, 0) };
+                    if sel >= 0 {
+                        let entry = ui_lock()
+                            .lock()
+                            .unwrap()
+                            .quirk_edit
+                            .get(sel as usize)
+                            .cloned();
+                        if let Some(exe) = entry {
+                            unsafe { set_window_text(get_dlg_item(hwnd, IDC_QK_EDIT), &exe) };
+                        }
+                    }
+                    return 0;
+                }
+                IDC_CLOSE => {
+                    let entries = normalize_quirk_processes(&ui_lock().lock().unwrap().quirk_edit);
+                    let mut pref = hooks::get_pref_snapshot();
+                    pref.quirk_processes = entries;
+                    hooks::update_pref(&pref);
+                    sync_pref(&pref);
+                    save_config(&pref);
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                IDC_QK_CANCEL => {
+                    unsafe { DestroyWindow(hwnd) };
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::Quirk, wp, lp),
+        WM_CLOSE => {
+            unsafe { DestroyWindow(hwnd) };
+            return 0;
+        }
+        WM_DESTROY => {
+            destroy_dialog_ctx(DialogKind::Quirk);
             return 0;
         }
         _ => {}

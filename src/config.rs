@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::charsets::CharsetId;
 use crate::input_method::InputMethodId;
+use crate::tables::AUTOCOMPLETE_QUIRK_APPS;
 
 pub const CONFIG_FILE_NAME: &str = "config.ini";
 const CONFIG_SECTION: &str = "NeoUnikey";
@@ -263,6 +264,46 @@ impl HotkeyTracker {
     }
 }
 
+pub fn default_quirk_processes() -> Vec<String> {
+    AUTOCOMPLETE_QUIRK_APPS
+        .iter()
+        .map(|&s| s.to_string())
+        .collect()
+}
+
+pub fn normalize_quirk_process(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return None;
+    }
+    let base = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    if base.is_empty() || base.contains(',') {
+        None
+    } else {
+        Some(base.to_ascii_uppercase())
+    }
+}
+
+pub fn normalize_quirk_processes<I, S>(items: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if let Some(norm) = normalize_quirk_process(item.as_ref()) {
+            if !out.iter().any(|existing| existing == &norm) {
+                out.push(norm);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserPref {
     pub show_dlg: bool,
@@ -288,6 +329,7 @@ pub struct UserPref {
     pub auto_start: bool,
     pub run_as_admin: bool,
     pub dialog_expanded: bool,
+    pub quirk_processes: Vec<String>,
 }
 
 impl Default for UserPref {
@@ -316,6 +358,7 @@ impl Default for UserPref {
             auto_start: false,
             run_as_admin: true,
             dialog_expanded: false,
+            quirk_processes: default_quirk_processes(),
         }
     }
 }
@@ -329,10 +372,12 @@ impl UserPref {
         if InputMethodId::from_i32(self.input_method).is_none() {
             self.input_method = InputMethodId::Telex as i32;
         }
+        self.quirk_processes = normalize_quirk_processes(&self.quirk_processes);
     }
 
     pub fn to_ini(&self) -> String {
         let b = |v: bool| u8::from(v);
+        let quirks = normalize_quirk_processes(&self.quirk_processes).join(",");
         format!(
             "[{CONFIG_SECTION}]\r\n\
              ShowDlg={}\r\n\
@@ -357,7 +402,8 @@ impl UserPref {
              PerAppMode={}\r\n\
              RunAsAdmin={}\r\n\
              AutoStart={}\r\n\
-             DialogExpanded={}\r\n",
+             DialogExpanded={}\r\n\
+             QuirkProcesses={quirks}\r\n",
             b(self.show_dlg),
             b(self.vietnamese),
             self.code_table,
@@ -521,6 +567,9 @@ impl UserPref {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.dialog_expanded = v;
                     }
+                }
+                "quirkprocesses" => {
+                    pref.quirk_processes = normalize_quirk_processes(val.split(','));
                 }
                 _ => {}
             }

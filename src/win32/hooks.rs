@@ -34,12 +34,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::charsets::CharsetId;
 use crate::config::{
     HotkeyTracker, Modifiers, UserPref, default_keymap_path, default_macro_path,
-    default_process_state_path,
+    default_process_state_path, normalize_quirk_processes,
 };
 use crate::engine::{EngineOutput, UkEngine};
 use crate::input_method::{InputMethodId, load_keymap_file};
 use crate::process_state::ProcessStateStore;
-use crate::tables::AUTOCOMPLETE_QUIRK_APPS;
 use crate::win32::clipboard::set_clipboard_unicode;
 use crate::win32::{
     WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
@@ -148,7 +147,10 @@ impl HookState {
     }
 
     fn apply_pref(&mut self, pref: &UserPref) {
+        let normalized_quirks = normalize_quirk_processes(&pref.quirk_processes);
+        let quirks_changed = self.pref.quirk_processes != normalized_quirks;
         self.pref = pref.clone();
+        self.pref.quirk_processes = normalized_quirks;
         self.engine.options.viet_mode = pref.vietnamese;
         self.engine.options.free_marking = pref.free_marking;
         self.engine.options.modern_style = pref.modern_style;
@@ -169,6 +171,17 @@ impl HookState {
             } else {
                 self.engine.set_input_method(im);
             }
+        }
+        if quirks_changed {
+            let quirks = &self.pref.quirk_processes;
+            for (exe_upper, is_quirk) in self.exe_cache.values_mut() {
+                *is_quirk = is_autocomplete_quirk_exe(exe_upper, quirks);
+            }
+            self.cached_fg = ptr::null_mut();
+            self.cached_focus = ptr::null_mut();
+            self.fg_tid = 0;
+            self.fg_is_autocomplete = false;
+            self.fg_is_gdk = false;
         }
         if !pref.per_app_mode {
             self.last_app_pid = 0;
@@ -381,12 +394,14 @@ fn query_exe_basename_upper(pid: u32) -> Option<String> {
     }
 }
 
-fn is_autocomplete_quirk_exe(exe_upper: &str) -> bool {
-    AUTOCOMPLETE_QUIRK_APPS.iter().any(|&app| exe_upper.contains(app))
+fn is_autocomplete_quirk_exe(exe_upper: &str, quirk_processes: &[String]) -> bool {
+    quirk_processes
+        .iter()
+        .any(|app| !app.is_empty() && exe_upper.contains(app.as_str()))
 }
 
 fn cache_pid_exe(st: &mut HookState, pid: u32, exe_upper: String) -> bool {
-    let is_quirk = is_autocomplete_quirk_exe(&exe_upper);
+    let is_quirk = is_autocomplete_quirk_exe(&exe_upper, &st.pref.quirk_processes);
     if st.exe_cache.len() > 256 {
         st.exe_cache.clear();
     }
@@ -1318,5 +1333,33 @@ mod tests {
         assert!(!st2.pending_per_app_save);
         assert_eq!(st2.last_app_pid, 0);
         assert!(st2.last_app_exe.is_empty());
+    }
+
+    #[test]
+    fn updating_quirk_processes_refreshes_exe_cache_and_matching() {
+        let mut st = HookState::new();
+        assert!(cache_pid_exe(&mut st, 1, "CHROME.EXE".into()));
+        assert!(!cache_pid_exe(&mut st, 2, "MYAPP.EXE".into()));
+        st.cached_fg = 1 as HWND;
+        st.cached_focus = 2 as HWND;
+        st.fg_tid = 99;
+        st.fg_is_autocomplete = true;
+
+        let mut pref = st.pref.clone();
+        pref.quirk_processes = vec![" C:\\Tools\\myapp.exe ".into(), "MYAPP.EXE".into()];
+        st.apply_pref(&pref);
+
+        assert_eq!(st.pref.quirk_processes, vec!["MYAPP.EXE".to_string()]);
+        assert_eq!(st.exe_cache.get(&1).map(|&(_, q)| q), Some(false));
+        assert_eq!(st.exe_cache.get(&2).map(|&(_, q)| q), Some(true));
+        assert!(st.cached_fg.is_null());
+        assert!(st.cached_focus.is_null());
+        assert_eq!(st.fg_tid, 0);
+        assert!(!st.fg_is_autocomplete);
+
+        pref.quirk_processes.clear();
+        st.apply_pref(&pref);
+        assert_eq!(st.exe_cache.get(&1).map(|&(_, q)| q), Some(false));
+        assert_eq!(st.exe_cache.get(&2).map(|&(_, q)| q), Some(false));
     }
 }

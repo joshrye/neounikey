@@ -3,8 +3,9 @@ use neounikey::charsets::{
     decode_to_internal, encode_internal_slice, swap_charset_indices,
 };
 use neounikey::config::{
-    HotkeyTracker, Modifiers, SwitchHotkey, UserPref, default_config_path, load_config_from_file,
-    save_config_to_file,
+    HotkeyTracker, Modifiers, SwitchHotkey, UserPref, default_config_path,
+    default_quirk_processes, load_config_from_file, normalize_quirk_process,
+    normalize_quirk_processes, save_config_to_file,
 };
 use neounikey::engine::UkEngine;
 use neounikey::input_method::{InputMethodId, load_keymap_file, parse_keymap_str, save_keymap_file};
@@ -638,6 +639,7 @@ fn config_ini_roundtrip_and_parsing() {
         auto_start: true,
         run_as_admin: false,
         dialog_expanded: true,
+        quirk_processes: vec!["CHROME.EXE".into(), "CUSTOMAPP.EXE".into()],
     };
 
     assert_eq!(
@@ -700,6 +702,30 @@ fn config_ini_roundtrip_and_parsing() {
     );
     assert_eq!(parsed.code_table, CharsetId::Unicode as i32); // validated
     assert_eq!(parsed.input_method, InputMethodId::Telex as i32); // validated
+    assert_eq!(parsed.quirk_processes, default_quirk_processes()); // omitted keeps default
+
+    // Explicit empty QuirkProcesses= overrides defaults; custom entries normalize and deduplicate.
+    let empty_quirks = UserPref::from_ini("[NeoUnikey]\nQuirkProcesses=\n");
+    assert!(empty_quirks.quirk_processes.is_empty());
+
+    let custom_quirks = UserPref::from_ini(
+        "[NeoUnikey]\nQuirkProcesses= chrome.exe , C:\\Apps\\MyApp.exe, CHROME.EXE, , \"D:/Tools/tool.exe\" \n",
+    );
+    assert_eq!(
+        custom_quirks.quirk_processes,
+        vec!["CHROME.EXE", "MYAPP.EXE", "TOOL.EXE"]
+    );
+    assert_eq!(
+        normalize_quirk_process("\"D:/Dir,1/tool.exe\""),
+        Some("TOOL.EXE".into())
+    );
+    assert_eq!(normalize_quirk_process("bad,name.exe"), None);
+    assert_eq!(normalize_quirk_process("   "), None);
+    assert_eq!(normalize_quirk_process("C:\\Folder\\"), None);
+    assert_eq!(
+        normalize_quirk_processes(["  edge.exe", "bad,name.exe", "EDGE.EXE"]),
+        vec!["EDGE.EXE"]
+    );
 }
 
 #[test]
