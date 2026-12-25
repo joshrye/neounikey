@@ -1,33 +1,26 @@
 //! System tray icon rendering, context menu, and balloon notifications.
 
-use std::ffi::c_void;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLOR_MENUTEXT, CreateBitmap, CreateCompatibleDC,
-    CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DeleteObject, DrawTextW, FillRect, GetDC, GetSysColor, HBITMAP, RGBQUAD, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-};
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::{COLOR_MENUTEXT, DeleteObject, GetSysColor, HBITMAP};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyMenu, GetCursorPos, GetMenuItemCount,
-    HICON, HMENU, ICONINFO, MENU_ITEM_FLAGS, MENUITEMINFOW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MIIM_BITMAP, PostMessageW, SM_CXSMICON, SetForegroundWindow,
-    SetMenuDefaultItem, SetMenuItemInfoW, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-    TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetMenuItemCount, HICON, HMENU,
+    MENU_ITEM_FLAGS, MENUITEMINFOW, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    MIIM_BITMAP, PostMessageW, SM_CXSMICON, SetForegroundWindow, SetMenuDefaultItem,
+    SetMenuItemInfoW, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
 };
 
 use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
 use crate::win32::{
-    WM_APP_TRAY, create_ui_font, icons, pixel_count, render_glyph_bitmap, rgb, theme, to_wide,
+    WM_APP_TRAY, icons, render_glyph_bitmap, render_letter_icon, rgb, theme, to_wide,
 };
 
 pub const TRAY_ICON_ID: u32 = 6847;
@@ -68,116 +61,17 @@ pub const IDM_TOGGLE_MACRO: usize = 40093;
 pub const IDM_EDIT_MACRO: usize = 40094;
 pub const IDM_TOGGLE_SPELL: usize = 40097;
 
-/// Dynamically generates a crisp rounded badge icon (`V` in red or `E` in blue).
+/// Dynamically generates a transparent tray icon (`V` in red or `E` in blue).
 pub fn create_mode_icon(vietnamese: bool) -> HICON {
     let size: i32 = 32;
-    let bg = if vietnamese {
-        rgb(208, 32, 32)
+    let color = if vietnamese {
+        rgb(232, 48, 48)
     } else {
-        rgb(32, 92, 188)
+        rgb(47, 128, 237)
     };
-    let letter = if vietnamese { "V" } else { "E" };
-
-    unsafe {
-        let screen_dc = GetDC(ptr::null_mut());
-        if screen_dc.is_null() {
-            return ptr::null_mut();
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_null() {
-            ReleaseDC(ptr::null_mut(), screen_dc);
-            return ptr::null_mut();
-        }
-        let bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [RGBQUAD::default()],
-        };
-        let mut bits: *mut c_void = ptr::null_mut();
-        let hbm_color = CreateDIBSection(mem_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-        let px_ptr = bits.cast::<u32>();
-        let Some(px_count) = pixel_count(size, size) else {
-            if !hbm_color.is_null() {
-                DeleteObject(hbm_color);
-            }
-            DeleteDC(mem_dc);
-            ReleaseDC(ptr::null_mut(), screen_dc);
-            return ptr::null_mut();
-        };
-        if hbm_color.is_null() || px_ptr.is_null() {
-            if !hbm_color.is_null() {
-                DeleteObject(hbm_color);
-            }
-            DeleteDC(mem_dc);
-            ReleaseDC(ptr::null_mut(), screen_dc);
-            return ptr::null_mut();
-        }
-        let old_bm = SelectObject(mem_dc, hbm_color);
-
-        let brush = CreateSolidBrush(bg);
-        let mut rc = RECT {
-            left: 1,
-            top: 1,
-            right: size - 1,
-            bottom: size - 1,
-        };
-        FillRect(mem_dc, &rc, brush);
-        DeleteObject(brush);
-
-        let font = create_ui_font(-22, true);
-        let old_font = SelectObject(mem_dc, font);
-        SetBkMode(mem_dc, TRANSPARENT as i32);
-        SetTextColor(mem_dc, rgb(255, 255, 255));
-        let w = to_wide(letter);
-        DrawTextW(mem_dc, w.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(mem_dc, old_font);
-        DeleteObject(font);
-
-        // Make DIB alpha channel opaque where drawn (border pixels transparent).
-        // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
-        let px = std::slice::from_raw_parts_mut(px_ptr, px_count);
-        for y in 0..size {
-            for x in 0..size {
-                let is_corner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
-                let idx = (y * size + x) as usize;
-                if is_corner {
-                    px[idx] = 0;
-                } else {
-                    px[idx] |= 0xFF00_0000;
-                }
-            }
-        }
-
-        let mask_bits = vec![0u8; ((size * size) / 8) as usize];
-        let hbm_mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast::<c_void>());
-
-        SelectObject(mem_dc, old_bm);
-        DeleteDC(mem_dc);
-        ReleaseDC(ptr::null_mut(), screen_dc);
-
-        let ii = ICONINFO {
-            fIcon: 1,
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: hbm_mask,
-            hbmColor: hbm_color,
-        };
-        let icon = CreateIconIndirect(&ii);
-        DeleteObject(hbm_color);
-        DeleteObject(hbm_mask);
-        icon
-    }
+    let letter = if vietnamese { 'V' } else { 'E' };
+    // -40 em height yields a ~28-29 px cap height so V/E fill the 32x32 canvas without clipping.
+    render_letter_icon(letter, size, -40, true, color)
 }
 
 fn new_notify_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -339,6 +233,104 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         DestroyMenu(menu);
         for hbm in bitmaps {
             DeleteObject(hbm);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+        CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, FillRect, GdiFlush, GetDC, RGBQUAD, ReleaseDC,
+        SelectObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx};
+
+    fn render_icon_onto(icon: HICON, size: i32, bg: (u8, u8, u8)) -> Vec<u32> {
+        unsafe {
+            let screen_dc = GetDC(ptr::null_mut());
+            assert!(!screen_dc.is_null());
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            assert!(!mem_dc.is_null());
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size,
+                    biHeight: -size, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [RGBQUAD::default()],
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let hbm = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
+            assert!(!hbm.is_null() && !bits.is_null());
+            let old = SelectObject(mem_dc, hbm);
+            let br = CreateSolidBrush(rgb(bg.0, bg.1, bg.2));
+            let rc = RECT {
+                left: 0,
+                top: 0,
+                right: size,
+                bottom: size,
+            };
+            FillRect(mem_dc, &rc, br);
+            DeleteObject(br);
+            assert_ne!(DrawIconEx(mem_dc, 0, 0, icon, size, size, 0, ptr::null_mut(), DI_NORMAL), 0);
+            GdiFlush();
+            let px = std::slice::from_raw_parts(bits.cast::<u32>(), (size * size) as usize).to_vec();
+            SelectObject(mem_dc, old);
+            DeleteObject(hbm);
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            px
+        }
+    }
+
+    #[test]
+    fn mode_icons_have_transparent_background_and_colored_letters() {
+        let size = 32;
+        let bg = (32u8, 32u8, 32u8);
+        let bg_px = ((bg.0 as u32) << 16) | ((bg.1 as u32) << 8) | (bg.2 as u32);
+        for (vietnamese, expected_fg) in [
+            (true, (232u8, 48u8, 48u8)),
+            (false, (47u8, 128u8, 237u8)),
+        ] {
+            let icon = create_mode_icon(vietnamese);
+            assert!(!icon.is_null());
+            let px = render_icon_onto(icon, size, bg);
+            unsafe { DestroyIcon(icon) };
+
+            let rgb_of = |x: i32, y: i32| px[(y * size + x) as usize] & 0x00FF_FFFF;
+            // All four borders must remain pure background (no surrounding box).
+            for i in 0..size {
+                assert_eq!(rgb_of(i, 0), bg_px, "top edge drawn at x={i}");
+                assert_eq!(rgb_of(i, size - 1), bg_px, "bottom edge drawn at x={i}");
+                assert_eq!(rgb_of(0, i), bg_px, "left edge drawn at y={i}");
+                assert_eq!(rgb_of(size - 1, i), bg_px, "right edge drawn at y={i}");
+            }
+            // At least one interior pixel must be solidly filled with the mode color.
+            let expected_px = ((expected_fg.0 as u32) << 16)
+                | ((expected_fg.1 as u32) << 8)
+                | (expected_fg.2 as u32);
+            assert!(
+                px.iter().any(|&p| (p & 0x00FF_FFFF) == expected_px),
+                "missing solid letter pixels for vietnamese={vietnamese}"
+            );
+            // Majority of the 32x32 canvas must remain transparent background (not a filled badge).
+            let untouched = px.iter().filter(|&&p| (p & 0x00FF_FFFF) == bg_px).count();
+            assert!(
+                untouched > (size * size / 2) as usize,
+                "too few background pixels ({untouched}) for vietnamese={vietnamese}"
+            );
         }
     }
 }

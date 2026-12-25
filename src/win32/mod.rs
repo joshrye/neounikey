@@ -261,9 +261,17 @@ pub fn create_icon_font(height: i32) -> HFONT {
 /// Using `GGO_GRAY8_BITMAP` avoids GDI `DrawTextW`'s gamma-encoded white-on-black alpha
 /// (which collapses low coverages and boosts every edge pixel to >= 40% opacity, making icons
 /// look harsh and jagged when composited onto light backgrounds).
-fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
+fn rasterize_glyph_alpha_with_font(
+    glyph: char,
+    size: i32,
+    font: HFONT,
+    center_black_box: bool,
+) -> Vec<u8> {
     let size = size.max(1);
     let mut alpha = vec![0u8; (size * size) as usize];
+    if font.is_null() {
+        return alpha;
+    }
     unsafe {
         let screen_dc = GetDC(ptr::null_mut());
         if screen_dc.is_null() {
@@ -274,16 +282,10 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
             ReleaseDC(ptr::null_mut(), screen_dc);
             return alpha;
         }
-        let font = create_icon_font(-size);
-        if font.is_null() {
-            DeleteDC(mem_dc);
-            ReleaseDC(ptr::null_mut(), screen_dc);
-            return alpha;
-        }
         let old_font = SelectObject(mem_dc, font);
 
         let mut tm = TEXTMETRICW::default();
-        let has_tm = GetTextMetricsW(mem_dc, &mut tm) != 0;
+        let has_tm = !center_black_box && GetTextMetricsW(mem_dc, &mut tm) != 0;
         let mat = MAT2 {
             eM11: FIXED { fract: 0, value: 1 },
             eM12: FIXED { fract: 0, value: 0 },
@@ -315,8 +317,9 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
                 let bw = gm.gmBlackBoxX as i32;
                 let bh = gm.gmBlackBoxY as i32;
                 let stride = ((gm.gmBlackBoxX as usize + 3) / 4) * 4;
-                // Center within the em cell so 16x16-grid icon fonts keep straight strokes
-                // locked to whole pixels; fall back to black-box centering if a glyph overflows.
+                // Center icon glyphs within the em cell so 16x16-grid icon fonts keep straight
+                // strokes locked to whole pixels; fall back to black-box centering when requested
+                // (e.g. capital letters without descenders) or if a glyph overflows the em cell.
                 let (ox, oy) = if has_tm {
                     let cell_ox = (size - gm.gmCellIncX as i32) / 2 + gm.gmptGlyphOrigin.x;
                     let cell_oy = (size - tm.tmHeight) / 2 + tm.tmAscent - gm.gmptGlyphOrigin.y;
@@ -354,10 +357,20 @@ fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
         }
 
         SelectObject(mem_dc, old_font);
-        DeleteObject(font);
         DeleteDC(mem_dc);
         ReleaseDC(ptr::null_mut(), screen_dc);
     }
+    alpha
+}
+
+fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
+    let size = size.max(1);
+    let font = create_icon_font(-size);
+    if font.is_null() {
+        return vec![0u8; (size * size) as usize];
+    }
+    let alpha = rasterize_glyph_alpha_with_font(glyph, size, font, false);
+    unsafe { DeleteObject(font) };
     alpha
 }
 
@@ -447,13 +460,10 @@ fn render_glyph_bitmap_from_alpha(
     }
 }
 
-/// Renders a single icon glyph into a 32-bit straight-alpha `HICON` (caller must call `DestroyIcon`).
-pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
-    let size = size.max(1);
-    let alpha = rasterize_glyph_alpha(glyph, size);
-    // Win32 icon consumers (`ImageList_ReplaceIcon`, `DrawIconEx`) expect straight (non-premultiplied)
-    // RGB in `hbmColor` and premultiply during blending; premultiplying here double-applies alpha.
-    let hbm_color = render_glyph_bitmap_from_alpha(&alpha, size, color, false);
+fn render_icon_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> HICON {
+    // Win32 icon consumers (`ImageList_ReplaceIcon`, `DrawIconEx`, `Shell_NotifyIconW`) expect
+    // straight (non-premultiplied) RGB in `hbmColor` and premultiply during blending.
+    let hbm_color = render_glyph_bitmap_from_alpha(alpha, size, color, false);
     if hbm_color.is_null() {
         return ptr::null_mut();
     }
@@ -481,6 +491,34 @@ pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
         DeleteObject(hbm_mask);
         icon
     }
+}
+
+/// Renders a single icon glyph into a 32-bit straight-alpha `HICON` (caller must call `DestroyIcon`).
+pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
+    let size = size.max(1);
+    let alpha = rasterize_glyph_alpha(glyph, size);
+    render_icon_from_alpha(&alpha, size, color)
+}
+
+/// Renders a single UI-font character centered by its black box into a 32-bit straight-alpha
+/// `HICON` (caller must call `DestroyIcon`).
+pub fn render_letter_icon(
+    glyph: char,
+    size: i32,
+    font_height: i32,
+    bold: bool,
+    color: COLORREF,
+) -> HICON {
+    if pixel_count(size, size).is_none() {
+        return ptr::null_mut();
+    }
+    let font = create_ui_font(font_height, bold);
+    if font.is_null() {
+        return ptr::null_mut();
+    }
+    let alpha = rasterize_glyph_alpha_with_font(glyph, size, font, true);
+    unsafe { DeleteObject(font) };
+    render_icon_from_alpha(&alpha, size, color)
 }
 
 pub fn open_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)]) -> Option<String> {
