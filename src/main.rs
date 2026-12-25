@@ -22,7 +22,7 @@ mod app {
 
     use neounikey::charsets::{CharsetId, ConvertOptions, INPUT_CHARSETS, OUTPUT_CHARSETS};
     use neounikey::config::{
-        default_config_path, load_config, save_config, save_config_to_file,
+        default_config_path, load_config, load_config_from_file, save_config, save_config_to_file,
     };
     use neounikey::input_method::InputMethodId;
     use neounikey::win32::admin::{self, AdminLaunchOutcome};
@@ -129,7 +129,12 @@ mod app {
                 Some(c) => c.display_name(),
                 None => "Unicode",
             };
-            tray::show_balloon(hwnd, "NeoUnikey", &format!("Selected charset: {label}"), !pref.sound_on_switch);
+            let msg = if pref.viet_gui {
+                format!("Đã chọn bảng mã: {label}")
+            } else {
+                format!("Selected charset: {label}")
+            };
+            tray::show_balloon(hwnd, "NeoUnikey", &msg, !pref.sound_on_switch);
         } else if pref.sound_on_switch {
             unsafe { MessageBeep(0) };
         }
@@ -297,12 +302,21 @@ mod app {
         let cls = to_wide("NeoUnikey MainWnd");
         let existing = unsafe { FindWindowW(cls.as_ptr(), ptr::null()) };
         if !existing.is_null() {
-            msg_box(
-                ptr::null_mut(),
-                "A previous instance of NeoUnikey is already running. Look for NeoUnikey icon at the bottom right of the screen.",
-                "Warning",
-                MB_ICONWARNING,
-            );
+            let vi = load_config_from_file(&default_config_path())
+                .map(|p| p.viet_gui)
+                .unwrap_or_else(|_| neounikey::config::UserPref::default().viet_gui);
+            let (msg, caption) = if vi {
+                (
+                    "Một phiên bản NeoUnikey khác đang chạy. Hãy tìm biểu tượng NeoUnikey ở góc dưới bên phải màn hình.",
+                    "Cảnh báo",
+                )
+            } else {
+                (
+                    "A previous instance of NeoUnikey is already running. Look for NeoUnikey icon at the bottom right of the screen.",
+                    "Warning",
+                )
+            };
+            msg_box(ptr::null_mut(), msg, caption, MB_ICONWARNING);
             unsafe {
                 BringWindowToTop(existing);
                 SetForegroundWindow(existing);
@@ -418,9 +432,14 @@ mod app {
 
         if admin::take_relaunch_via_task() {
             if let Err(e) = admin::run_task() {
+                let prefix = if hooks::get_pref_snapshot().viet_gui {
+                    "Không thể khởi động NeoUnikey với quyền admin qua Task Scheduler:"
+                } else {
+                    "Failed to start NeoUnikey as admin via Task Scheduler:"
+                };
                 msg_box(
                     ptr::null_mut(),
-                    &format!("Failed to start NeoUnikey as admin via Task Scheduler:\n{e}"),
+                    &format!("{prefix}\n{e}"),
                     "NeoUnikey",
                     MB_ICONWARNING,
                 );

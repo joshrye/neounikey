@@ -98,19 +98,55 @@ pub fn set_clipboard_unicode(owner: HWND, utf16: &[u16]) -> bool {
     ok_uni && ok_ansi
 }
 
+/// Errors returned by [`convert_clipboard`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardError {
+    OpenFailed,
+    ReadFailed,
+    OutOfMemory,
+}
+
+impl ClipboardError {
+    pub fn message(self, vi: bool) -> &'static str {
+        match self {
+            Self::OpenFailed => {
+                if vi {
+                    "Không thể mở clipboard"
+                } else {
+                    "Cannot open clipboard"
+                }
+            }
+            Self::ReadFailed => {
+                if vi {
+                    "Không thể đọc clipboard"
+                } else {
+                    "Cannot read clipboard"
+                }
+            }
+            Self::OutOfMemory => {
+                if vi {
+                    "Không đủ bộ nhớ"
+                } else {
+                    "Not enough memory"
+                }
+            }
+        }
+    }
+}
+
 /// Converts clipboard text (plain or RTF) from `in_cs` to `out_cs`.
 pub fn convert_clipboard(
     owner: HWND,
     in_cs: CharsetId,
     out_cs: CharsetId,
     opts: ConvertOptions,
-) -> Result<(), String> {
+) -> Result<(), ClipboardError> {
     let rtf_fmt = unsafe {
         let name = to_wide("Rich Text Format");
         RegisterClipboardFormatW(name.as_ptr())
     };
     if unsafe { OpenClipboard(owner) } == 0 {
-        return Err("Cannot open clipboard".to_string());
+        return Err(ClipboardError::OpenFailed);
     }
     let _clip = ClipboardGuard;
 
@@ -143,7 +179,7 @@ pub fn convert_clipboard(
         };
 
     let Some((src_bytes, eff_in)) = plain else {
-        return Err("Cannot read clipboard".to_string());
+        return Err(ClipboardError::ReadFailed);
     };
 
     let conv_plain = convert_bytes(eff_in, out_cs, &src_bytes, opts);
@@ -162,14 +198,14 @@ pub fn convert_clipboard(
             .map(|&c| u16::from_le_bytes(c))
             .collect();
         let Some((uni, ansi)) = alloc_unicode_and_ansi(&utf16) else {
-            return Err("Not enough memory".to_string());
+            return Err(ClipboardError::OutOfMemory);
         };
         PlainHandles::Unicode { uni, ansi }
     } else {
         let Some(h) = alloc_clipboard_buf(conv_plain.len(), 1, |dst| {
             dst.copy_from_slice(&conv_plain);
         }) else {
-            return Err("Not enough memory".to_string());
+            return Err(ClipboardError::OutOfMemory);
         };
         PlainHandles::Ansi(h)
     };
@@ -192,7 +228,7 @@ pub fn convert_clipboard(
         PlainHandles::Ansi(h) => set_clipboard_handle(u32::from(CF_TEXT), h),
     };
     if !ok {
-        return Err("Not enough memory".to_string());
+        return Err(ClipboardError::OutOfMemory);
     }
 
     if let Some(h_rtf) = rtf_handle {
@@ -278,5 +314,20 @@ mod tests {
         assert_eq!(read_hglobal_nul_u16_as_le(std::ptr::null_mut()), None);
         // Overflow check in payload_len + nul_bytes.
         assert!(alloc_clipboard_buf(usize::MAX, 1, |_| {}).is_none());
+    }
+
+    #[test]
+    fn clipboard_error_messages_localize() {
+        for err in [
+            ClipboardError::OpenFailed,
+            ClipboardError::ReadFailed,
+            ClipboardError::OutOfMemory,
+        ] {
+            let vi = err.message(true);
+            let en = err.message(false);
+            assert_ne!(vi, en);
+            assert!(!vi.is_empty());
+            assert!(!en.is_empty());
+        }
     }
 }

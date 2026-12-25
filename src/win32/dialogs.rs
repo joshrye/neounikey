@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, VK_BACK, VK_DELETE, VK_ESCAPE, VK_PACKET, VK_TAB,
+    EnableWindow, VK_BACK, VK_DELETE, VK_ESCAPE, VK_PACKET, VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
@@ -36,9 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
     BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
     CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL,
-    DLGC_WANTALLKEYS, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
+    DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
     ES_CENTER,
-    GWL_EXSTYLE, GWL_STYLE, GetDlgItem, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
+    GWL_EXSTYLE, GWL_STYLE, GetDlgItem, GetParent, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
     ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
     LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW,
     IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
@@ -163,6 +163,7 @@ const IDC_KM_CANCEL: usize = 2;
 
 const UI_FONT_HEIGHT_96: i32 = 12;
 const HOTKEY_SUBCLASS_ID: usize = 0x4E55_484B; // "NUHK"
+const QUIRK_EDIT_SUBCLASS_ID: usize = 0x4E55_5145; // "NUQE"
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
@@ -1669,7 +1670,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     let def_vi = def.viet_gui;
                     hooks::update_pref(&def);
                     save_config(&def);
-                    ui_lock().lock().unwrap().pref = def;
+                    ui_lock().lock().unwrap().pref = def.clone();
+                    reset_quirk_editor(&def.quirk_processes);
                     if need_restart_prompt && prompt_admin_restart(hwnd, vi) {
                         return 0;
                     }
@@ -1937,7 +1939,7 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     if pref.clipboard_convert {
                         match convert_clipboard(hwnd, in_cs, out_cs, opts) {
                             Ok(()) => msg_box(hwnd, ok_msg, ok_cap, MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, &e, err_cap, MB_ICONERROR),
+                            Err(e) => msg_box(hwnd, e.message(vi), err_cap, MB_ICONERROR),
                         };
                     } else {
                         let in_p = unsafe { get_window_text(get_dlg_item(hwnd, IDC_TK_IN_EDIT)) };
@@ -1968,7 +1970,7 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                         };
                         match res {
                             Ok(()) => msg_box(hwnd, ok_msg, ok_cap, MB_ICONINFORMATION),
-                            Err(e) => msg_box(hwnd, e.message(), err_cap, MB_ICONERROR),
+                            Err(e) => msg_box(hwnd, e.message_localized(vi), err_cap, MB_ICONERROR),
                         };
                     }
                     return 0;
@@ -2238,7 +2240,7 @@ pub fn show_quirk_dialog() {
             18,
             0,
         );
-        cb.add(
+        let qk_edit = cb.add(
             "EDIT",
             "",
             ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP,
@@ -2249,6 +2251,9 @@ pub fn show_quirk_dialog() {
             22,
             IDC_QK_EDIT,
         );
+        if !qk_edit.is_null() {
+            SetWindowSubclass(qk_edit, Some(quirk_edit_subclass), QUIRK_EDIT_SUBCLASS_ID, 0);
+        }
         cb.add_icon_only(
             icons::FOLDER_OPEN,
             BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP,
@@ -2302,6 +2307,60 @@ unsafe fn refresh_quirk_list(hwnd: HWND) {
     for exe in &ui.quirk_edit {
         unsafe { lb_add(lb, exe) };
     }
+}
+
+fn reset_quirk_editor(processes: &[String]) {
+    let normalized = normalize_quirk_processes(processes);
+    let quirk_hwnd = {
+        let mut ui = ui_lock().lock().unwrap();
+        ui.quirk_edit = normalized;
+        ui.quirk.hwnd
+    };
+    if !quirk_hwnd.is_null() && unsafe { IsWindow(quirk_hwnd) != 0 } {
+        unsafe {
+            refresh_quirk_list(quirk_hwnd);
+            set_window_text(get_dlg_item(quirk_hwnd, IDC_QK_EDIT), "");
+        }
+    }
+}
+
+unsafe extern "system" fn quirk_edit_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(hwnd, Some(quirk_edit_subclass), QUIRK_EDIT_SUBCLASS_ID) };
+        return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    }
+    match msg {
+        WM_GETDLGCODE => {
+            let msg_ptr = lp as *const MSG;
+            if !msg_ptr.is_null() {
+                let m = unsafe { *msg_ptr };
+                if m.message == WM_KEYDOWN && m.wParam == usize::from(VK_RETURN) {
+                    return unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+                        | DLGC_WANTMESSAGE as LRESULT;
+                }
+            }
+        }
+        WM_KEYDOWN if wp == usize::from(VK_RETURN) => {
+            // Ignore auto-repeat so holding Enter doesn't pop repeated invalid-name alerts.
+            if (lp & (1 << 30)) == 0 {
+                let parent = unsafe { GetParent(hwnd) };
+                if !parent.is_null() {
+                    unsafe { PostMessageW(parent, WM_COMMAND, IDC_QK_ADD, 0) };
+                }
+            }
+            return 0;
+        }
+        WM_CHAR if wp == b'\r' as usize || wp == b'\n' as usize => return 0,
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
 unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -2806,14 +2865,20 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 #[cfg(test)]
 mod tests {
     use super::{
-        DialogKind, dialog_title, refresh_input_method_combo, scale_px,
+        DLGC_WANTMESSAGE, DialogKind, ES_AUTOHSCROLL, HMENU, IDC_QK_ADD, IDC_QK_EDIT, IDC_QK_LIST,
+        LPARAM, LRESULT, MSG, QUIRK_EDIT_SUBCLASS_ID, VK_RETURN, VK_TAB, WINDOW_STYLE,
+        WM_CHAR, WM_COMMAND, WM_GETDLGCODE, WM_KEYDOWN, dialog_title, get_window_text,
+        quirk_edit_subclass, refresh_input_method_combo, reset_quirk_editor, scale_px,
+        set_window_text, ui_lock,
     };
     use crate::input_method::INPUT_METHODS;
     use crate::win32::{instance, to_wide};
     use std::ptr;
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CBS_DROPDOWNLIST,
-        CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WS_CHILD,
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, LB_GETCOUNT, LB_GETTEXT, LB_GETTEXTLEN,
+        SendMessageW, WS_CHILD,
     };
 
     #[test]
@@ -2919,5 +2984,171 @@ mod tests {
 
             DestroyWindow(parent);
         }
+    }
+
+    #[test]
+    fn quirk_edit_subclass_routes_enter_to_add_and_consumes_cr() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PM_REMOVE, PeekMessageW};
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let edit = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("EDIT").as_ptr(),
+                ptr::null(),
+                WS_CHILD | ES_AUTOHSCROLL as WINDOW_STYLE,
+                0,
+                0,
+                100,
+                22,
+                parent,
+                IDC_QK_EDIT as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!edit.is_null());
+        unsafe {
+            assert_ne!(
+                SetWindowSubclass(edit, Some(quirk_edit_subclass), QUIRK_EDIT_SUBCLASS_ID, 0),
+                0
+            );
+
+            let ret_msg = MSG {
+                hwnd: edit,
+                message: WM_KEYDOWN,
+                wParam: usize::from(VK_RETURN),
+                lParam: 0,
+                time: 0,
+                pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+            };
+            let code = SendMessageW(
+                edit,
+                WM_GETDLGCODE,
+                usize::from(VK_RETURN),
+                &ret_msg as *const MSG as LPARAM,
+            );
+            assert_ne!(code & DLGC_WANTMESSAGE as LRESULT, 0);
+
+            let tab_msg = MSG {
+                message: WM_KEYDOWN,
+                wParam: usize::from(VK_TAB),
+                ..ret_msg
+            };
+            let tab_code = SendMessageW(
+                edit,
+                WM_GETDLGCODE,
+                usize::from(VK_TAB),
+                &tab_msg as *const MSG as LPARAM,
+            );
+            assert_eq!(tab_code & DLGC_WANTMESSAGE as LRESULT, 0);
+
+            SendMessageW(edit, WM_KEYDOWN, usize::from(VK_RETURN), 0);
+            // Repeated Enter should not enqueue another Add command.
+            SendMessageW(edit, WM_KEYDOWN, usize::from(VK_RETURN), 1 << 30);
+            SendMessageW(edit, WM_CHAR, b'\r' as usize, 0);
+
+            let mut queued = MSG::default();
+            assert_ne!(PeekMessageW(&mut queued, parent, WM_COMMAND, WM_COMMAND, PM_REMOVE), 0);
+            assert_eq!(queued.wParam, IDC_QK_ADD);
+            assert_eq!(PeekMessageW(&mut queued, parent, WM_COMMAND, WM_COMMAND, PM_REMOVE), 0);
+
+            DestroyWindow(parent);
+        }
+    }
+
+    #[test]
+    fn reset_quirk_editor_updates_state_listbox_and_clears_edit() {
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                100,
+                100,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let lb = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("LISTBOX").as_ptr(),
+                ptr::null(),
+                WS_CHILD,
+                0,
+                0,
+                100,
+                100,
+                parent,
+                IDC_QK_LIST as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        let edit = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("EDIT").as_ptr(),
+                ptr::null(),
+                WS_CHILD | ES_AUTOHSCROLL as WINDOW_STYLE,
+                0,
+                0,
+                100,
+                22,
+                parent,
+                IDC_QK_EDIT as HMENU,
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!lb.is_null() && !edit.is_null());
+        let (prev_hwnd, prev_edit) = {
+            let mut ui = ui_lock().lock().unwrap();
+            let prev_hwnd = ui.quirk.hwnd;
+            let prev_edit = std::mem::replace(&mut ui.quirk_edit, vec!["OLD.EXE".into()]);
+            ui.quirk.hwnd = parent;
+            (prev_hwnd, prev_edit)
+        };
+        set_window_text(edit, "OLD.EXE");
+
+        reset_quirk_editor(&[" chrome.exe ".into(), "CHROME.EXE".into()]);
+
+        let count = unsafe { SendMessageW(lb, LB_GETCOUNT, 0, 0) };
+        assert_eq!(count, 1);
+        let len = unsafe { SendMessageW(lb, LB_GETTEXTLEN, 0, 0) };
+        let mut buf = vec![0u16; len as usize + 1];
+        unsafe { SendMessageW(lb, LB_GETTEXT, 0, buf.as_mut_ptr() as isize) };
+        assert_eq!(crate::win32::from_wide(&buf), "CHROME.EXE");
+        assert_eq!(get_window_text(edit), "");
+        assert_eq!(ui_lock().lock().unwrap().quirk_edit, vec!["CHROME.EXE".to_string()]);
+
+        {
+            let mut ui = ui_lock().lock().unwrap();
+            ui.quirk.hwnd = prev_hwnd;
+            ui.quirk_edit = prev_edit;
+        }
+        unsafe { DestroyWindow(parent) };
     }
 }

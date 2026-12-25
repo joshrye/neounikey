@@ -232,10 +232,32 @@ pub enum ConvertError {
 
 impl ConvertError {
     pub fn message(self) -> &'static str {
+        self.message_localized(false)
+    }
+
+    pub fn message_localized(self, vi: bool) -> &'static str {
         match self {
-            Self::InputOpenFailed => "Error opening input file",
-            Self::OutputOpenFailed => "Error opening output file",
-            Self::OutputWriteFailed => "Error writing to output stream",
+            Self::InputOpenFailed => {
+                if vi {
+                    "Không thể mở tệp nguồn"
+                } else {
+                    "Error opening input file"
+                }
+            }
+            Self::OutputOpenFailed => {
+                if vi {
+                    "Không thể mở tệp đích"
+                } else {
+                    "Error opening output file"
+                }
+            }
+            Self::OutputWriteFailed => {
+                if vi {
+                    "Lỗi khi ghi tệp đích"
+                } else {
+                    "Error writing to output stream"
+                }
+            }
         }
     }
 }

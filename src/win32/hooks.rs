@@ -330,9 +330,21 @@ pub fn start_hooks() -> JoinHandle<()> {
         MOUSE_HOOK.store(mouse as usize, Ordering::Release);
 
         if kbd.is_null() {
-            msg_box(ptr::null_mut(), "Failed to set up keyboard hook", "Error", MB_ICONERROR);
+            let vi = get_pref_snapshot().viet_gui;
+            let (msg, cap) = if vi {
+                ("Không thể thiết lập hook bàn phím", "Lỗi")
+            } else {
+                ("Failed to set up keyboard hook", "Error")
+            };
+            msg_box(ptr::null_mut(), msg, cap, MB_ICONERROR);
         } else if mouse.is_null() {
-            msg_box(ptr::null_mut(), "Failed to set up mouse hook", "Error", MB_ICONERROR);
+            let vi = get_pref_snapshot().viet_gui;
+            let (msg, cap) = if vi {
+                ("Không thể thiết lập hook chuột", "Lỗi")
+            } else {
+                ("Failed to set up mouse hook", "Error")
+            };
+            msg_box(ptr::null_mut(), msg, cap, MB_ICONERROR);
         } else {
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
@@ -397,7 +409,7 @@ fn query_exe_basename_upper(pid: u32) -> Option<String> {
 fn is_autocomplete_quirk_exe(exe_upper: &str, quirk_processes: &[String]) -> bool {
     quirk_processes
         .iter()
-        .any(|app| !app.is_empty() && exe_upper.contains(app.as_str()))
+        .any(|app| !app.is_empty() && exe_upper.eq_ignore_ascii_case(app.as_str()))
 }
 
 fn cache_pid_exe(st: &mut HookState, pid: u32, exe_upper: String) -> bool {
@@ -1361,5 +1373,19 @@ mod tests {
         st.apply_pref(&pref);
         assert_eq!(st.exe_cache.get(&1).map(|&(_, q)| q), Some(false));
         assert_eq!(st.exe_cache.get(&2).map(|&(_, q)| q), Some(false));
+    }
+
+    #[test]
+    fn quirk_process_matching_requires_exact_case_insensitive_name() {
+        let code_list = vec!["CODE.EXE".to_string()];
+        assert!(is_autocomplete_quirk_exe("CODE.EXE", &code_list));
+        assert!(is_autocomplete_quirk_exe("code.exe", &code_list));
+        assert!(!is_autocomplete_quirk_exe("VSCODE.EXE", &code_list));
+        assert!(!is_autocomplete_quirk_exe("CODE.EXE.BAK", &code_list));
+
+        let single_letter = vec!["E".to_string()];
+        assert!(is_autocomplete_quirk_exe("E", &single_letter));
+        assert!(!is_autocomplete_quirk_exe("NOTEPAD.EXE", &single_letter));
+        assert!(!is_autocomplete_quirk_exe("CHROME.EXE", &[String::new()]));
     }
 }
