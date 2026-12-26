@@ -17,18 +17,21 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, Unho
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    MapVirtualKeyA, SendInput, ToAsciiEx, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_F1,
-    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F9, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_PACKET, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-    VK_RWIN, VK_SHIFT, VK_V,
+    MapVirtualKeyA, SendInput, ToAsciiEx, VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F2, VK_F3, VK_F4,
+    VK_F5, VK_F6, VK_F9, VK_F24, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NEXT, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_OEM_1,
+    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_OEM_PLUS, VK_PACKET, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, GetClassNameA,
-    GetForegroundWindow, GetGUIThreadInfo, GetMessageExtraInfo, GetMessageW,
+    CallNextHookEx, DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO,
+    GetClassNameA, GetForegroundWindow, GetGUIThreadInfo, GetMessageExtraInfo, GetMessageW,
     GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MB_ICONERROR, MSG,
-    PostMessageW, PostThreadMessageW, SetWindowsHookExA, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_LBUTTONDOWN, WM_QUIT,
+    OBJID_CLIENT, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SetWindowsHookExA,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_QUIT,
 };
 
 use crate::charsets::CharsetId;
@@ -36,7 +39,8 @@ use crate::config::{
     HotkeyTracker, Modifiers, UserPref, default_keymap_path, default_macro_path,
     default_process_state_path, normalize_quirk_processes,
 };
-use crate::engine::{EngineOutput, UkEngine};
+use crate::engine::EngineOutBuf;
+use crate::engine::UkEngine;
 use crate::input_method::{InputMethodId, load_keymap_file};
 use crate::process_state::ProcessStateStore;
 use crate::win32::clipboard::set_clipboard_unicode;
@@ -46,6 +50,163 @@ use crate::win32::{
 };
 
 const MAX_QUEUED_KEYS: usize = 128;
+const HKL_US_QWERTY: usize = 0x0409_0409;
+const SMALL_U16_CAP: usize = 32;
+const STACK_INPUT_CAP: usize = 64;
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn build_key_modifiers_snapshot(
+    vk: VIRTUAL_KEY,
+    is_up: bool,
+    lctrl_raw: bool,
+    rctrl_raw: bool,
+    lshift_raw: bool,
+    rshift_raw: bool,
+    lalt_raw: bool,
+    ralt_raw: bool,
+    lwin_raw: bool,
+    rwin_raw: bool,
+    caps: bool,
+    numlock: bool,
+) -> KeyModifiersSnapshot {
+    let mut lctrl = lctrl_raw;
+    let mut rctrl = rctrl_raw;
+    let mut lshift = lshift_raw;
+    let mut rshift = rshift_raw;
+    let mut lalt = lalt_raw;
+    let mut ralt = ralt_raw;
+    let mut lwin = lwin_raw;
+    let mut rwin = rwin_raw;
+    match vk {
+        VK_LCONTROL => lctrl = !is_up,
+        VK_RCONTROL => rctrl = !is_up,
+        VK_CONTROL => {
+            lctrl = !is_up;
+            rctrl = !is_up;
+        }
+        VK_LSHIFT => lshift = !is_up,
+        VK_RSHIFT => rshift = !is_up,
+        VK_SHIFT => {
+            lshift = !is_up;
+            rshift = !is_up;
+        }
+        VK_LMENU => lalt = !is_up,
+        VK_RMENU => ralt = !is_up,
+        VK_MENU => {
+            lalt = !is_up;
+            ralt = !is_up;
+        }
+        VK_LWIN => lwin = !is_up,
+        VK_RWIN => rwin = !is_up,
+        _ => {}
+    }
+
+    KeyModifiersSnapshot {
+        shift: lshift_raw || rshift_raw,
+        ctrl: lctrl_raw || rctrl_raw,
+        alt: lalt_raw || ralt_raw,
+        lshift: lshift_raw,
+        rshift: rshift_raw,
+        lctrl: lctrl_raw,
+        rctrl: rctrl_raw,
+        lalt: lalt_raw,
+        ralt: ralt_raw,
+        win_down: lwin_raw || rwin_raw,
+        caps,
+        numlock,
+        ev_mods: Modifiers {
+            ctrl: lctrl || rctrl,
+            shift: lshift || rshift,
+            alt: lalt || ralt,
+            win: lwin || rwin,
+        },
+    }
+}
+
+fn read_key_modifiers(vk: VIRTUAL_KEY, is_up: bool) -> KeyModifiersSnapshot {
+    unsafe {
+        let down = |k: VIRTUAL_KEY| (GetAsyncKeyState(i32::from(k)) as u16 & 0x8000) != 0;
+        let lctrl_raw = down(VK_LCONTROL);
+        let rctrl_raw = down(VK_RCONTROL);
+        let lshift_raw = down(VK_LSHIFT);
+        let rshift_raw = down(VK_RSHIFT);
+        let lalt_raw = down(VK_LMENU);
+        let ralt_raw = down(VK_RMENU);
+        let lwin_raw = down(VK_LWIN);
+        let rwin_raw = down(VK_RWIN);
+        let caps = (GetKeyState(i32::from(VK_CAPITAL)) & 1) != 0;
+        let numlock = (GetKeyState(i32::from(VK_NUMLOCK)) & 1) != 0;
+        build_key_modifiers_snapshot(
+            vk, is_up, lctrl_raw, rctrl_raw, lshift_raw, rshift_raw, lalt_raw, ralt_raw, lwin_raw,
+            rwin_raw, caps, numlock,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TranslateResult {
+    Char(u8),
+    None,
+    Fallback,
+}
+
+#[inline]
+fn vk_to_us_ascii(vk: VIRTUAL_KEY, shift: bool, caps: bool, numlock: bool) -> TranslateResult {
+    match vk {
+        0x41..=0x5A => {
+            let b = vk as u8;
+            TranslateResult::Char(if shift ^ caps { b } else { b + 32 })
+        }
+        0x30..=0x39 => {
+            const SHIFTED: &[u8; 10] = b")!@#$%^&*(";
+            TranslateResult::Char(if shift {
+                SHIFTED[(vk - 0x30) as usize]
+            } else {
+                vk as u8
+            })
+        }
+        VK_SPACE => TranslateResult::Char(b' '),
+        VK_BACK => TranslateResult::Char(0x08),
+        VK_TAB => TranslateResult::Char(b'\t'),
+        VK_RETURN => TranslateResult::Char(b'\r'),
+        VK_ESCAPE => TranslateResult::Char(0x1B),
+        VK_NUMPAD0..=VK_NUMPAD9 => {
+            if numlock && !shift {
+                TranslateResult::Char(b'0' + (vk - VK_NUMPAD0) as u8)
+            } else {
+                TranslateResult::Fallback
+            }
+        }
+        VK_DECIMAL => {
+            if numlock && !shift {
+                TranslateResult::Char(b'.')
+            } else {
+                TranslateResult::Fallback
+            }
+        }
+        VK_MULTIPLY => TranslateResult::Char(b'*'),
+        VK_ADD => TranslateResult::Char(b'+'),
+        VK_SUBTRACT => TranslateResult::Char(b'-'),
+        VK_DIVIDE => TranslateResult::Char(b'/'),
+        VK_OEM_1 => TranslateResult::Char(if shift { b':' } else { b';' }),
+        VK_OEM_PLUS => TranslateResult::Char(if shift { b'+' } else { b'=' }),
+        VK_OEM_COMMA => TranslateResult::Char(if shift { b'<' } else { b',' }),
+        VK_OEM_MINUS => TranslateResult::Char(if shift { b'_' } else { b'-' }),
+        VK_OEM_PERIOD => TranslateResult::Char(if shift { b'>' } else { b'.' }),
+        VK_OEM_2 => TranslateResult::Char(if shift { b'?' } else { b'/' }),
+        VK_OEM_3 => TranslateResult::Char(if shift { b'~' } else { b'`' }),
+        VK_OEM_4 => TranslateResult::Char(if shift { b'{' } else { b'[' }),
+        VK_OEM_5 => TranslateResult::Char(if shift { b'|' } else { b'\\' }),
+        VK_OEM_6 => TranslateResult::Char(if shift { b'}' } else { b']' }),
+        VK_OEM_7 => TranslateResult::Char(if shift { b'"' } else { b'\'' }),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU
+        | VK_LMENU | VK_RMENU | VK_INSERT | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME
+        | VK_END | VK_PRIOR | VK_NEXT | VK_DELETE | VK_CAPITAL | VK_NUMLOCK | VK_SCROLL
+        | VK_F1..=VK_F24 => TranslateResult::None,
+        _ => TranslateResult::Fallback,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct QueuedKey {
@@ -57,6 +218,7 @@ struct QueuedKey {
 struct HookState {
     hwnd_main: HWND,
     engine: UkEngine,
+    out_buf: EngineOutBuf,
     pref: UserPref,
     process_states: ProcessStateStore,
     exe_cache: HashMap<u32, (String, bool)>,
@@ -76,8 +238,14 @@ struct HookState {
     cached_fg: HWND,
     cached_focus: HWND,
     fg_tid: u32,
+    focus_dirty: bool,
     fg_is_autocomplete: bool,
     fg_is_gdk: bool,
+
+    // Cached keyboard layout for the foreground thread
+    cached_hkl: isize,
+    cached_hkl_tid: u32,
+    hkl_is_us_qwerty: bool,
 
     // Last non-ignored foreground app for PerAppMode (so tray clicks target the real app)
     last_app_pid: u32,
@@ -109,6 +277,7 @@ impl HookState {
         let mut st = Self {
             hwnd_main: ptr::null_mut(),
             engine,
+            out_buf: EngineOutBuf::with_capacity(64),
             pref: UserPref::default(),
             process_states,
             exe_cache: HashMap::new(),
@@ -123,8 +292,12 @@ impl HookState {
             cached_fg: ptr::null_mut(),
             cached_focus: ptr::null_mut(),
             fg_tid: 0,
+            focus_dirty: true,
             fg_is_autocomplete: false,
             fg_is_gdk: false,
+            cached_hkl: 0,
+            cached_hkl_tid: 0,
+            hkl_is_us_qwerty: false,
             last_app_pid: 0,
             last_app_exe: String::new(),
             pending_per_app_save: false,
@@ -180,6 +353,8 @@ impl HookState {
             self.cached_fg = ptr::null_mut();
             self.cached_focus = ptr::null_mut();
             self.fg_tid = 0;
+            self.focus_dirty = true;
+            self.cached_hkl_tid = 0;
             self.fg_is_autocomplete = false;
             self.fg_is_gdk = false;
         }
@@ -252,6 +427,7 @@ fn state_lock() -> &'static Mutex<HookState> {
 
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
+static FOCUS_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static KBD_HOOK: AtomicUsize = AtomicUsize::new(0);
 static MOUSE_HOOK: AtomicUsize = AtomicUsize::new(0);
 
@@ -326,6 +502,16 @@ pub fn start_hooks() -> JoinHandle<()> {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
+        let focus_ev = SetWinEventHook(
+            EVENT_OBJECT_FOCUS,
+            EVENT_OBJECT_FOCUS,
+            ptr::null_mut(),
+            Some(focus_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        FOCUS_HOOK_ACTIVE.store(!focus_ev.is_null(), Ordering::Release);
         KBD_HOOK.store(kbd as usize, Ordering::Release);
         MOUSE_HOOK.store(mouse as usize, Ordering::Release);
 
@@ -362,6 +548,10 @@ pub fn start_hooks() -> JoinHandle<()> {
         if !win_ev.is_null() {
             UnhookWinEvent(win_ev);
         }
+        if !focus_ev.is_null() {
+            UnhookWinEvent(focus_ev);
+        }
+        FOCUS_HOOK_ACTIVE.store(false, Ordering::Release);
         KBD_HOOK.store(0, Ordering::Release);
         MOUSE_HOOK.store(0, Ordering::Release);
         let st = state_lock().lock().unwrap();
@@ -489,14 +679,25 @@ fn refresh_foreground(st: &mut HookState) {
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
             st.fg_tid = 0;
+            st.focus_dirty = false;
+            st.cached_hkl_tid = 0;
             return;
         }
+        let fg_changed = fg != st.cached_fg;
+        if !fg_changed && !st.focus_dirty && FOCUS_HOOK_ACTIVE.load(Ordering::Acquire) {
+            return;
+        }
+        if fg_changed {
+            st.cached_hkl_tid = 0;
+        }
+        st.focus_dirty = false;
         let mut pid = 0u32;
         let tid = GetWindowThreadProcessId(fg, &mut pid);
         if tid == 0 {
             st.cached_fg = fg;
             st.cached_focus = ptr::null_mut();
             st.fg_tid = 0;
+            st.cached_hkl_tid = 0;
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
             return;
@@ -505,12 +706,13 @@ fn refresh_foreground(st: &mut HookState) {
         gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let has_gui = GetGUIThreadInfo(tid, &mut gui) != 0;
         let focus = if has_gui { gui.hwndFocus } else { fg };
-        if fg == st.cached_fg && focus == st.cached_focus && tid == st.fg_tid {
+        if !fg_changed && focus == st.cached_focus && tid == st.fg_tid {
             return;
         }
         st.cached_fg = fg;
         st.cached_focus = focus;
         st.fg_tid = tid;
+        st.cached_hkl_tid = 0;
         st.fg_is_autocomplete = false;
         st.fg_is_gdk = false;
 
@@ -535,114 +737,113 @@ fn refresh_foreground(st: &mut HookState) {
     }
 }
 
+#[derive(Clone, Copy)]
 struct KeyModifiersSnapshot {
     shift: bool,
     ctrl: bool,
     alt: bool,
     lshift: bool,
     rshift: bool,
+    lctrl: bool,
+    rctrl: bool,
+    lalt: bool,
+    ralt: bool,
     win_down: bool,
     caps: bool,
-    ks: [u8; 256],
+    numlock: bool,
     ev_mods: Modifiers,
 }
 
-fn read_key_modifiers(vk: VIRTUAL_KEY, is_up: bool) -> KeyModifiersSnapshot {
-    unsafe {
-        let down = |k: VIRTUAL_KEY| (GetAsyncKeyState(i32::from(k)) as u16 & 0x8000) != 0;
-        let lctrl_raw = down(VK_LCONTROL);
-        let rctrl_raw = down(VK_RCONTROL);
-        let lshift_raw = down(VK_LSHIFT);
-        let rshift_raw = down(VK_RSHIFT);
-        let lalt_raw = down(VK_LMENU);
-        let ralt_raw = down(VK_RMENU);
-        let lwin_raw = down(VK_LWIN);
-        let rwin_raw = down(VK_RWIN);
-        let caps = (GetKeyState(i32::from(VK_CAPITAL)) & 1) != 0;
-        let numlock = (GetKeyState(i32::from(VK_NUMLOCK)) & 1) != 0;
-
+impl KeyModifiersSnapshot {
+    fn build_ks_buffer(&self) -> [u8; 256] {
         let mut ks = [0u8; 256];
-        if lshift_raw {
+        if self.lshift {
             ks[VK_LSHIFT as usize] = 0x80;
         }
-        if rshift_raw {
+        if self.rshift {
             ks[VK_RSHIFT as usize] = 0x80;
         }
-        if lshift_raw || rshift_raw {
+        if self.shift {
             ks[VK_SHIFT as usize] = 0x80;
         }
-        if lctrl_raw {
+        if self.lctrl {
             ks[VK_LCONTROL as usize] = 0x80;
         }
-        if rctrl_raw {
+        if self.rctrl {
             ks[VK_RCONTROL as usize] = 0x80;
         }
-        if lctrl_raw || rctrl_raw {
+        if self.ctrl {
             ks[VK_CONTROL as usize] = 0x80;
         }
-        if lalt_raw {
+        if self.lalt {
             ks[VK_LMENU as usize] = 0x80;
         }
-        if ralt_raw {
+        if self.ralt {
             ks[VK_RMENU as usize] = 0x80;
         }
-        if lalt_raw || ralt_raw {
+        if self.alt {
             ks[VK_MENU as usize] = 0x80;
         }
-        if caps {
+        if self.caps {
             ks[VK_CAPITAL as usize] = 0x01;
         }
-        if numlock {
+        if self.numlock {
             ks[VK_NUMLOCK as usize] = 0x01;
         }
+        ks
+    }
+}
 
-        let mut lctrl = lctrl_raw;
-        let mut rctrl = rctrl_raw;
-        let mut lshift = lshift_raw;
-        let mut rshift = rshift_raw;
-        let mut lalt = lalt_raw;
-        let mut ralt = ralt_raw;
-        let mut lwin = lwin_raw;
-        let mut rwin = rwin_raw;
-        match vk {
-            VK_LCONTROL => lctrl = !is_up,
-            VK_RCONTROL => rctrl = !is_up,
-            VK_CONTROL => {
-                lctrl = !is_up;
-                rctrl = !is_up;
+enum SmallU16Buf {
+    Inline { len: usize, buf: [u16; SMALL_U16_CAP] },
+    Heap(Vec<u16>),
+}
+
+impl SmallU16Buf {
+    #[inline]
+    fn from_utf16le_bytes(bytes: &[u8]) -> Self {
+        let count = bytes.len() / 2;
+        if count <= SMALL_U16_CAP {
+            let mut buf = [0u16; SMALL_U16_CAP];
+            for (dst, chunk) in buf[..count].iter_mut().zip(bytes.chunks_exact(2)) {
+                *dst = u16::from_le_bytes([chunk[0], chunk[1]]);
             }
-            VK_LSHIFT => lshift = !is_up,
-            VK_RSHIFT => rshift = !is_up,
-            VK_SHIFT => {
-                lshift = !is_up;
-                rshift = !is_up;
-            }
-            VK_LMENU => lalt = !is_up,
-            VK_RMENU => ralt = !is_up,
-            VK_MENU => {
-                lalt = !is_up;
-                ralt = !is_up;
-            }
-            VK_LWIN => lwin = !is_up,
-            VK_RWIN => rwin = !is_up,
-            _ => {}
+            Self::Inline { len: count, buf }
+        } else {
+            Self::Heap(
+                bytes
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect(),
+            )
         }
+    }
 
-        KeyModifiersSnapshot {
-            shift: lshift_raw || rshift_raw,
-            ctrl: lctrl_raw || rctrl_raw,
-            alt: lalt_raw || ralt_raw,
-            lshift: lshift_raw,
-            rshift: rshift_raw,
-            win_down: lwin_raw || rwin_raw,
-            caps,
-            ks,
-            ev_mods: Modifiers {
-                ctrl: lctrl || rctrl,
-                shift: lshift || rshift,
-                alt: lalt || ralt,
-                win: lwin || rwin,
-            },
+    #[inline]
+    fn from_raw_bytes(bytes: &[u8]) -> Self {
+        if bytes.len() <= SMALL_U16_CAP {
+            let mut buf = [0u16; SMALL_U16_CAP];
+            for (dst, &b) in buf[..bytes.len()].iter_mut().zip(bytes.iter()) {
+                *dst = b as u16;
+            }
+            Self::Inline { len: bytes.len(), buf }
+        } else {
+            Self::Heap(bytes.iter().map(|&b| b as u16).collect())
+        }
+    }
+
+    #[inline]
+    fn from_single(w: u16) -> Self {
+        let mut buf = [0u16; SMALL_U16_CAP];
+        buf[0] = w;
+        Self::Inline { len: 1, buf }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u16] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
         }
     }
 }
@@ -653,7 +854,7 @@ enum InjectAction {
         backspaces: usize,
         scan_back: u16,
         autocomplete_quirk: bool,
-        utf16: Vec<u16>,
+        utf16: SmallU16Buf,
         use_clipboard: bool,
         hwnd_main: HWND,
     },
@@ -661,43 +862,84 @@ enum InjectAction {
         backspaces: usize,
         scan_back: u16,
         autocomplete_quirk: bool,
-        bytes: Vec<u8>,
+        units: SmallU16Buf,
     },
 }
 
-fn build_inject_action(st: &HookState, out: &EngineOutput) -> InjectAction {
-    if out.backspaces == 0 && out.bytes.is_empty() {
+fn build_inject_action(st: &HookState, out: &EngineOutBuf, extra_backspaces: usize) -> InjectAction {
+    let backspaces = out.backspaces + extra_backspaces;
+    if backspaces == 0 && out.bytes.is_empty() {
         return InjectAction::None;
     }
     let cs = st.engine.options.charset;
     let is_uni = cs == CharsetId::Unicode || cs == CharsetId::UnicodeComp;
     if out.raw_output || !is_uni {
         InjectAction::SendRaw {
-            backspaces: out.backspaces,
+            backspaces,
             scan_back: st.scan_back,
             autocomplete_quirk: st.fg_is_autocomplete,
-            bytes: out.bytes.clone(),
+            units: SmallU16Buf::from_raw_bytes(&out.bytes),
         }
     } else {
-        let utf16: Vec<u16> = out
-            .bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
         InjectAction::SendUnicode {
-            backspaces: out.backspaces,
+            backspaces,
             scan_back: st.scan_back,
             autocomplete_quirk: st.fg_is_autocomplete,
-            utf16,
+            utf16: SmallU16Buf::from_utf16le_bytes(&out.bytes),
             use_clipboard: st.pref.use_unicode_clipboard || st.fg_is_gdk,
             hwnd_main: st.hwnd_main,
         }
     }
 }
 
+enum InputBuf {
+    Inline { len: usize, buf: [INPUT; STACK_INPUT_CAP] },
+    Heap(Vec<INPUT>),
+}
+
+impl InputBuf {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        if cap <= STACK_INPUT_CAP {
+            Self::Inline {
+                len: 0,
+                buf: [INPUT::default(); STACK_INPUT_CAP],
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(cap))
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, input: INPUT) {
+        match self {
+            Self::Inline { len, buf } => {
+                if *len < STACK_INPUT_CAP {
+                    buf[*len] = input;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(STACK_INPUT_CAP * 2);
+                    v.extend_from_slice(&buf[..*len]);
+                    v.push(input);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(input),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[INPUT] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len],
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+}
+
 #[inline]
 fn push_vk_input(
-    inputs: &mut Vec<INPUT>,
+    inputs: &mut InputBuf,
     vk: VIRTUAL_KEY,
     scan: u16,
     flags: KEYBD_EVENT_FLAGS,
@@ -718,7 +960,7 @@ fn push_vk_input(
 }
 
 #[inline]
-fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: usize) {
+fn push_unicode_inputs(inputs: &mut InputBuf, chars: &[u16], extra: usize) {
     for &w in chars {
         push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE, extra);
         push_vk_input(inputs, 0, w, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, extra);
@@ -726,7 +968,7 @@ fn push_unicode_inputs(inputs: &mut Vec<INPUT>, chars: &[u16], extra: usize) {
 }
 
 #[inline]
-fn push_backspace_inputs(inputs: &mut Vec<INPUT>, scan_back: u16, count: usize, extra: usize) {
+fn push_backspace_inputs(inputs: &mut InputBuf, scan_back: u16, count: usize, extra: usize) {
     for _ in 0..count {
         push_vk_input(inputs, VK_BACK, scan_back, KEYEVENTF_SCANCODE, extra);
         push_vk_input(
@@ -766,6 +1008,7 @@ impl Drop for HooksPauseGuard {
     fn drop(&mut self) {
         let mut st = state_lock().lock().unwrap();
         st.hooks_active = true;
+        st.cached_hkl_tid = 0;
     }
 }
 
@@ -786,7 +1029,7 @@ fn send_batched_replace(
     if total == 0 {
         return;
     }
-    let mut inputs = Vec::with_capacity(total);
+    let mut inputs = InputBuf::with_capacity(total);
     if release_lshift {
         push_vk_input(&mut inputs, VK_LSHIFT, scan_lshift, KEYEVENTF_KEYUP, extra);
     }
@@ -806,7 +1049,7 @@ fn send_batched_replace(
     if release_rshift {
         push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
     }
-    flush_inputs(&inputs);
+    flush_inputs(inputs.as_slice());
 }
 
 fn execute_injection(action: InjectAction) {
@@ -829,16 +1072,15 @@ fn execute_injection(action: InjectAction) {
             backspaces,
             scan_back,
             autocomplete_quirk,
-            bytes,
+            units,
         } => {
-            let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
             let rel_l = backspaces > 0 && lshift_down;
             let rel_r = backspaces > 0 && rshift_down;
             send_batched_replace(
                 backspaces,
                 scan_back,
                 autocomplete_quirk,
-                &u16s,
+                units.as_slice(),
                 rel_l,
                 rel_r,
                 scan_lshift,
@@ -859,7 +1101,8 @@ fn execute_injection(action: InjectAction) {
                 let extra = unsafe { GetMessageExtraInfo() as usize };
                 if backspaces > 0 || rel_l || rel_r {
                     let extra_bs = usize::from(backspaces > 0 && autocomplete_quirk);
-                    let mut pre = Vec::with_capacity(2 + extra_bs * 2 + (backspaces + extra_bs) * 2);
+                    let mut pre =
+                        InputBuf::with_capacity(2 + extra_bs * 2 + (backspaces + extra_bs) * 2);
                     if rel_l {
                         push_vk_input(&mut pre, VK_LSHIFT, scan_lshift, KEYEVENTF_KEYUP, extra);
                     }
@@ -872,15 +1115,15 @@ fn execute_injection(action: InjectAction) {
                         }
                         push_backspace_inputs(&mut pre, scan_back, backspaces + extra_bs, extra);
                     }
-                    flush_inputs(&pre);
+                    flush_inputs(pre.as_slice());
                 }
                 {
                     let mut st = state_lock().lock().unwrap();
                     st.hooks_active = false;
                 }
                 let _pause_guard = HooksPauseGuard;
-                set_clipboard_unicode(hwnd_main, &utf16);
-                let mut inputs = Vec::with_capacity(6);
+                set_clipboard_unicode(hwnd_main, utf16.as_slice());
+                let mut inputs = InputBuf::with_capacity(6);
                 push_vk_input(&mut inputs, VK_LCONTROL, 0, 0, extra);
                 push_vk_input(&mut inputs, VK_V, 0, 0, extra);
                 push_vk_input(&mut inputs, VK_V, 0, KEYEVENTF_KEYUP, extra);
@@ -891,13 +1134,13 @@ fn execute_injection(action: InjectAction) {
                 if rel_r {
                     push_vk_input(&mut inputs, VK_RSHIFT, scan_rshift, 0, extra);
                 }
-                flush_inputs(&inputs);
+                flush_inputs(inputs.as_slice());
             } else {
                 send_batched_replace(
                     backspaces,
                     scan_back,
                     autocomplete_quirk,
-                    &utf16,
+                    utf16.as_slice(),
                     rel_l,
                     rel_r,
                     scan_lshift,
@@ -911,32 +1154,33 @@ fn execute_injection(action: InjectAction) {
     loop {
         let next = {
             let mut st = state_lock().lock().unwrap();
+            let st = &mut *st;
             if let Some(qk) = st.key_queue.pop_front() {
-                let out = if (VK_NUMPAD0 as u32..=VK_NUMPAD9 as u32).contains(&qk.vk) {
-                    st.engine.process_raw_append(qk.ch as i32)
+                if (VK_NUMPAD0 as u32..=VK_NUMPAD9 as u32).contains(&qk.vk) {
+                    let out = st.engine.process_raw_append(qk.ch as i32);
+                    st.out_buf.modified = out.modified;
+                    st.out_buf.backspaces = out.backspaces;
+                    st.out_buf.bytes = out.bytes;
+                    st.out_buf.raw_output = out.raw_output;
                 } else if qk.vk == VK_BACK as u32 {
-                    st.engine.process_backspace()
+                    st.engine.process_backspace_into(&mut st.out_buf);
                 } else {
-                    st.engine.process(qk.ch as i32)
-                };
-                if out.backspaces == 0 && out.bytes.is_empty() {
+                    st.engine.process_into(qk.ch as i32, &mut st.out_buf);
+                }
+                if st.out_buf.backspaces == 0 && st.out_buf.bytes.is_empty() {
                     let ch = qk.ch as u16;
                     if (0x20..=0x7E).contains(&ch) {
                         Some(InjectAction::SendRaw {
                             backspaces: 0,
                             scan_back: st.scan_back,
                             autocomplete_quirk: false,
-                            bytes: vec![qk.ch],
+                            units: SmallU16Buf::from_single(ch),
                         })
                     } else {
                         Some(InjectAction::None)
                     }
                 } else {
-                    let mut out_adj = out;
-                    if qk.dead_key {
-                        out_adj.backspaces += 1;
-                    }
-                    Some(build_inject_action(&st, &out_adj))
+                    Some(build_inject_action(st, &st.out_buf, usize::from(qk.dead_key)))
                 }
             } else {
                 None
@@ -957,10 +1201,18 @@ fn execute_injection_inner(action: InjectAction) {
             backspaces,
             scan_back,
             autocomplete_quirk,
-            bytes,
+            units,
         } => {
-            let u16s: Vec<u16> = bytes.iter().map(|&b| b as u16).collect();
-            send_batched_replace(backspaces, scan_back, autocomplete_quirk, &u16s, false, false, 0, 0);
+            send_batched_replace(
+                backspaces,
+                scan_back,
+                autocomplete_quirk,
+                units.as_slice(),
+                false,
+                false,
+                0,
+                0,
+            );
         }
         InjectAction::SendUnicode {
             backspaces,
@@ -969,7 +1221,16 @@ fn execute_injection_inner(action: InjectAction) {
             utf16,
             ..
         } => {
-            send_batched_replace(backspaces, scan_back, autocomplete_quirk, &utf16, false, false, 0, 0);
+            send_batched_replace(
+                backspaces,
+                scan_back,
+                autocomplete_quirk,
+                utf16.as_slice(),
+                false,
+                false,
+                0,
+                0,
+            );
         }
     }
 }
@@ -989,30 +1250,34 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
     }
 
-    let mods = read_key_modifiers(vk, is_up);
-    let (shift, ctrl, alt, lshift, rshift, win_down, caps, ks) = (
-        mods.shift,
-        mods.ctrl,
-        mods.alt,
-        mods.lshift,
-        mods.rshift,
-        mods.win_down,
-        mods.caps,
-        mods.ks,
-    );
-
     let mut post_msg: Option<(HWND, u32, WPARAM)> = None;
     let mut inject = InjectAction::None;
     let mut swallow = false;
     let mut pending_per_app_toggle: Option<bool> = None;
 
     {
-        let mut st = state_lock().lock().unwrap();
+        let mut st_guard = state_lock().lock().unwrap();
+        let st = &mut *st_guard;
         if !st.hooks_active {
             return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
         }
         if !is_up && (st.pref.vietnamese || (st.pref.macro_enabled && st.pref.always_macro)) {
-            refresh_foreground(&mut st);
+            refresh_foreground(st);
+        }
+        let mods = read_key_modifiers(vk, is_up);
+        let (shift, ctrl, alt, lshift, rshift, win_down, caps, numlock) = (
+            mods.shift,
+            mods.ctrl,
+            mods.alt,
+            mods.lshift,
+            mods.rshift,
+            mods.win_down,
+            mods.caps,
+            mods.numlock,
+        );
+        if (alt && shift) || (ctrl && shift) || win_down {
+            // Layout-switching hotkeys (Alt+Shift, Ctrl+Shift, Win+Space) can change HKL in-thread.
+            st.cached_hkl_tid = 0;
         }
         st.engine.set_modifiers(shift, caps);
         st.left_shift_was_down = lshift;
@@ -1104,9 +1369,9 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                 && !st.engine.at_word_break()
                 && !st.is_injecting
             {
-                let out = st.engine.restore_key_strokes();
-                if out.modified {
-                    inject = build_inject_action(&st, &out);
+                st.engine.restore_key_strokes_into(&mut st.out_buf);
+                if st.out_buf.modified {
+                    inject = build_inject_action(st, &st.out_buf, 0);
                 }
             }
         }
@@ -1121,12 +1386,48 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                     st.engine.reset();
                 }
             } else {
-                let dwhkl = unsafe { GetKeyboardLayout(st.fg_tid) };
-                let mut ch_word = 0u16;
-                let res = unsafe {
-                    ToAsciiEx(u32::from(vk), kb.scanCode, ks.as_ptr(), &mut ch_word, 0, dwhkl)
+                let tid = st.fg_tid;
+                if st.cached_hkl_tid != tid || tid == 0 {
+                    let hkl = unsafe { GetKeyboardLayout(tid) };
+                    st.cached_hkl = hkl as isize;
+                    st.cached_hkl_tid = tid;
+                    st.hkl_is_us_qwerty = (hkl as usize) == HKL_US_QWERTY;
+                }
+                let (res, ch_byte) = if st.hkl_is_us_qwerty {
+                    match vk_to_us_ascii(vk, shift, caps, numlock) {
+                        TranslateResult::Char(b) => (1, b),
+                        TranslateResult::None => (0, 0),
+                        TranslateResult::Fallback => {
+                            let ks = mods.build_ks_buffer();
+                            let mut ch_word = 0u16;
+                            let r = unsafe {
+                                ToAsciiEx(
+                                    u32::from(vk),
+                                    kb.scanCode,
+                                    ks.as_ptr(),
+                                    &mut ch_word,
+                                    0,
+                                    st.cached_hkl as *mut _,
+                                )
+                            };
+                            (r, (ch_word & 0xFF) as u8)
+                        }
+                    }
+                } else {
+                    let ks = mods.build_ks_buffer();
+                    let mut ch_word = 0u16;
+                    let r = unsafe {
+                        ToAsciiEx(
+                            u32::from(vk),
+                            kb.scanCode,
+                            ks.as_ptr(),
+                            &mut ch_word,
+                            0,
+                            st.cached_hkl as *mut _,
+                        )
+                    };
+                    (r, (ch_word & 0xFF) as u8)
                 };
-                let ch_byte = (ch_word & 0xFF) as u8;
 
                 if st.is_injecting {
                     if vk != VK_BACK && st.key_queue.len() < MAX_QUEUED_KEYS {
@@ -1141,15 +1442,15 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                     if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) {
                         st.engine.process_raw_append(ch_byte as i32);
                     } else if vk == VK_BACK {
-                        let out = st.engine.process_backspace();
-                        if out.modified {
-                            inject = build_inject_action(&st, &out);
+                        st.engine.process_backspace_into(&mut st.out_buf);
+                        if st.out_buf.modified {
+                            inject = build_inject_action(st, &st.out_buf, 0);
                             swallow = true;
                         }
                     } else {
-                        let out = st.engine.process(ch_byte as i32);
-                        if out.modified {
-                            inject = build_inject_action(&st, &out);
+                        st.engine.process_into(ch_byte as i32, &mut st.out_buf);
+                        if st.out_buf.modified {
+                            inject = build_inject_action(st, &st.out_buf, 0);
                             swallow = true;
                         }
                     }
@@ -1216,6 +1517,8 @@ unsafe extern "system" fn win_event_proc(
         };
         st.cached_fg = ptr::null_mut();
         st.cached_focus = ptr::null_mut();
+        st.focus_dirty = true;
+        st.cached_hkl_tid = 0;
         if !st.pref.per_app_mode || fg.is_null() || pid == 0 {
             return;
         }
@@ -1238,6 +1541,26 @@ unsafe extern "system" fn win_event_proc(
         if !hwnd.is_null() {
             // wParam = 1 suppresses switch sound for automatic per-app window switches.
             unsafe { PostMessageW(hwnd, WM_APP_SWITCH_NOTIFY, 1, 0) };
+        }
+    }
+}
+
+unsafe extern "system" fn focus_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_obj: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.is_null() || id_child != 0 || (id_obj != OBJID_WINDOW && id_obj != OBJID_CLIENT) {
+        return;
+    }
+    if let Ok(mut st) = state_lock().lock() {
+        if hwnd != st.cached_focus {
+            st.focus_dirty = true;
+            st.cached_hkl_tid = 0;
         }
     }
 }
@@ -1387,5 +1710,81 @@ mod tests {
         assert!(is_autocomplete_quirk_exe("E", &single_letter));
         assert!(!is_autocomplete_quirk_exe("NOTEPAD.EXE", &single_letter));
         assert!(!is_autocomplete_quirk_exe("CHROME.EXE", &[String::new()]));
+    }
+
+    #[test]
+    fn key_modifiers_snapshot_preserves_raw_os_state_and_applies_event_to_ev_mods() {
+        // Simulates an injected Ctrl (e.g. AutoHotkey/PowerToys CapsLock->Ctrl) on a plain 'S' press.
+        let s = build_key_modifiers_snapshot(
+            b'S' as u16, false, true, false, false, false, false, false, false, false, false, true,
+        );
+        assert!(s.ctrl && s.lctrl && !s.rctrl && s.ev_mods.ctrl && !s.shift && s.numlock);
+        let ks = s.build_ks_buffer();
+        assert_eq!(ks[VK_LCONTROL as usize], 0x80);
+        assert_eq!(ks[VK_CONTROL as usize], 0x80);
+        assert_eq!(ks[VK_NUMLOCK as usize], 0x01);
+
+        // On VK_LSHIFT release, raw lshift remains as OS reported (for Shift-tap restore lifting),
+        // while ev_mods reflects the post-release state for hotkey tracking.
+        let rel = build_key_modifiers_snapshot(
+            VK_LSHIFT, true, false, false, true, false, false, false, false, false, true, false,
+        );
+        assert!(rel.shift && rel.lshift && !rel.rshift && rel.caps);
+        assert!(!rel.ev_mods.shift);
+
+        // Generic VK_CONTROL press updates ev_mods without mutating raw fields.
+        let down = build_key_modifiers_snapshot(
+            VK_CONTROL, false, false, false, false, false, false, false, false, false, false, false,
+        );
+        assert!(!down.ctrl && down.ev_mods.ctrl);
+    }
+
+    #[test]
+    fn vk_to_us_ascii_covers_letters_digits_oem_and_specials() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_NUMPAD5;
+        assert_eq!(vk_to_us_ascii(b'A' as u16, false, false, true), TranslateResult::Char(b'a'));
+        assert_eq!(vk_to_us_ascii(b'A' as u16, true, false, true), TranslateResult::Char(b'A'));
+        assert_eq!(vk_to_us_ascii(b'A' as u16, false, true, true), TranslateResult::Char(b'A'));
+        assert_eq!(vk_to_us_ascii(b'A' as u16, true, true, true), TranslateResult::Char(b'a'));
+        assert_eq!(vk_to_us_ascii(b'1' as u16, false, true, true), TranslateResult::Char(b'1'));
+        assert_eq!(vk_to_us_ascii(b'1' as u16, true, false, true), TranslateResult::Char(b'!'));
+        assert_eq!(vk_to_us_ascii(b'0' as u16, true, false, true), TranslateResult::Char(b')'));
+        assert_eq!(vk_to_us_ascii(VK_OEM_4, false, false, true), TranslateResult::Char(b'['));
+        assert_eq!(vk_to_us_ascii(VK_OEM_4, true, false, true), TranslateResult::Char(b'{'));
+        assert_eq!(vk_to_us_ascii(VK_OEM_6, false, false, true), TranslateResult::Char(b']'));
+        assert_eq!(vk_to_us_ascii(VK_OEM_7, true, false, true), TranslateResult::Char(b'"'));
+        assert_eq!(vk_to_us_ascii(VK_NUMPAD5, false, false, true), TranslateResult::Char(b'5'));
+        assert_eq!(vk_to_us_ascii(VK_NUMPAD5, false, false, false), TranslateResult::Fallback);
+        assert_eq!(vk_to_us_ascii(VK_NUMPAD5, true, false, true), TranslateResult::Fallback);
+        assert_eq!(vk_to_us_ascii(VK_BACK, false, false, true), TranslateResult::Char(0x08));
+        assert_eq!(vk_to_us_ascii(VK_SPACE, false, false, true), TranslateResult::Char(b' '));
+        assert_eq!(vk_to_us_ascii(VK_ESCAPE, false, false, true), TranslateResult::Char(0x1B));
+        assert_eq!(vk_to_us_ascii(VK_LEFT, false, false, true), TranslateResult::None);
+        assert_eq!(vk_to_us_ascii(VK_SHIFT, false, false, true), TranslateResult::None);
+    }
+
+    #[test]
+    fn small_u16_buf_and_input_buf_inline_and_heap_spill() {
+        let short_le: Vec<u8> = "tiếng".encode_utf16().flat_map(|w| w.to_le_bytes()).collect();
+        let s = SmallU16Buf::from_utf16le_bytes(&short_le);
+        assert!(matches!(s, SmallU16Buf::Inline { .. }));
+        assert_eq!(String::from_utf16_lossy(s.as_slice()), "tiếng");
+
+        let long_str = "a".repeat(40);
+        let long_le: Vec<u8> = long_str.encode_utf16().flat_map(|w| w.to_le_bytes()).collect();
+        let l = SmallU16Buf::from_utf16le_bytes(&long_le);
+        assert!(matches!(l, SmallU16Buf::Heap(_)));
+        assert_eq!(String::from_utf16_lossy(l.as_slice()), long_str);
+
+        let r_short = SmallU16Buf::from_raw_bytes(b"hello");
+        assert!(matches!(r_short, SmallU16Buf::Inline { .. }));
+        assert_eq!(r_short.as_slice(), &[b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'o' as u16]);
+
+        let mut ib = InputBuf::with_capacity(4);
+        for i in 0..70u16 {
+            push_vk_input(&mut ib, i, 0, 0, 0);
+        }
+        assert!(matches!(ib, InputBuf::Heap(_)));
+        assert_eq!(ib.as_slice().len(), 70);
     }
 }

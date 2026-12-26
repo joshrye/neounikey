@@ -913,3 +913,102 @@ fn engine_handles_edge_case_backspaces_non_vn_consonants_and_map_char_without_pa
         }
     }
 }
+
+#[test]
+fn engine_out_buf_and_macro_index_parity() {
+    use neounikey::engine::EngineOutBuf;
+
+    let mut mt = MacroTable::new();
+    mt.add_from_strings("vn", "Việt Nam");
+    mt.add_from_strings("a.b", "alpha dot beta");
+    assert!(mt.has_sep_key());
+    let mut e_alloc = new_telex();
+    let mut e_buf = new_telex();
+    e_alloc.options.macro_enabled = true;
+    e_buf.options.macro_enabled = true;
+    e_alloc.macros = mt.clone();
+    e_buf.macros = mt.clone();
+
+    let mut buf = EngineOutBuf::with_capacity(64);
+    for seq in ["tieengs vieetj ", "hoaf\x08 ", "VN ", "a.b ", "asdg "] {
+        for b in seq.bytes() {
+            let a = if b == 0x08 {
+                e_alloc.process_backspace()
+            } else {
+                e_alloc.process(b as i32)
+            };
+            if b == 0x08 {
+                e_buf.process_backspace_into(&mut buf);
+            } else {
+                e_buf.process_into(b as i32, &mut buf);
+            }
+            assert_eq!(a.modified, buf.modified, "seq={seq:?} b={b}");
+            assert_eq!(a.backspaces, buf.backspaces, "seq={seq:?} b={b}");
+            assert_eq!(a.bytes, buf.bytes, "seq={seq:?} b={b}");
+            assert_eq!(a.raw_output, buf.raw_output, "seq={seq:?} b={b}");
+        }
+    }
+
+    // Manual restore parity
+    for b in "tieengs".bytes() {
+        e_alloc.process(b as i32);
+        e_buf.process_into(b as i32, &mut buf);
+    }
+    let ra = e_alloc.restore_key_strokes();
+    e_buf.restore_key_strokes_into(&mut buf);
+    assert_eq!(ra.modified, buf.modified);
+    assert_eq!(ra.backspaces, buf.backspaces);
+    assert_eq!(ra.bytes, buf.bytes);
+    assert_eq!(ra.raw_output, buf.raw_output);
+
+    // E-mode early return
+    e_buf.options.viet_mode = false;
+    e_buf.options.macro_enabled = false;
+    e_buf.options.full_replace_mode = false;
+    e_buf.reset();
+    e_buf.process_into(b'a' as i32, &mut buf);
+    assert!(!buf.modified && buf.backspaces == 0 && buf.bytes.is_empty() && !buf.raw_output);
+
+    // Removing the only separator-key macro clears has_sep_key and updates lookup.
+    let sep_idx = mt
+        .items()
+        .iter()
+        .position(|it| MacroTable::item_as_utf8(it).0 == "a.b")
+        .unwrap();
+    mt.remove_index(sep_idx);
+    assert!(!mt.has_sep_key());
+    assert!(mt.lookup(&decode_to_internal(CharsetId::Utf8, b"a.b")).is_none());
+    assert!(mt.lookup(&decode_to_internal(CharsetId::Utf8, b"VN")).is_some());
+}
+
+#[test]
+fn always_macro_map_char_respects_caps_lock_with_viet_off() {
+    let mut e = new_telex();
+    e.options.viet_mode = false;
+    e.options.macro_enabled = true;
+    e.options.auto_upcase_macro = true;
+    e.macros.add_from_strings("ơ", "horn");
+    e.set_modifiers(false, true);
+
+    e.process(b'[' as i32);
+    let out = e.process(b' ' as i32);
+    assert!(out.modified);
+    let utf16: Vec<u16> = out
+        .bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    assert_eq!(String::from_utf16_lossy(&utf16), "HORN ");
+}
+
+#[test]
+fn unicode_comp_emoji_backspace_reports_two_units() {
+    use neounikey::engine::EngineOutBuf;
+
+    let mut e = new_telex();
+    e.set_charset(CharsetId::UnicodeComp);
+    let mut buf = EngineOutBuf::with_capacity(16);
+    e.process_into(0x1F600, &mut buf);
+    e.process_backspace_into(&mut buf);
+    assert_eq!(buf.backspaces, 2);
+}

@@ -263,6 +263,7 @@ impl ConvertError {
 }
 
 /// Converts a single internal code (`0x10000 + sym` or Unicode scalar) to lowercase.
+#[inline]
 pub fn internal_to_lower(ch: u32) -> u32 {
     if (0x10000..=0x10000 + 0xB9).contains(&ch) && (ch & 1) == 0 {
         ch + 1
@@ -272,6 +273,7 @@ pub fn internal_to_lower(ch: u32) -> u32 {
 }
 
 /// Converts a single internal code (`0x10000 + sym` or Unicode scalar) to uppercase.
+#[inline]
 pub fn internal_to_upper(ch: u32) -> u32 {
     if (0x10000..=0x10000 + 0xB9).contains(&ch) && (ch & 1) != 0 {
         ch - 1
@@ -281,6 +283,7 @@ pub fn internal_to_upper(ch: u32) -> u32 {
 }
 
 /// Strips Vietnamese tone, circumflex, horn, breve, and stroke from an internal code.
+#[inline]
 pub fn internal_strip_tone(ch: u32) -> u32 {
     if (0x10000..=0x10000 + 0xD4).contains(&ch) {
         (VN_TO_PLAIN_BASE[(ch - 0x10000) as usize] as u32) + 0x10000
@@ -289,25 +292,71 @@ pub fn internal_strip_tone(ch: u32) -> u32 {
     }
 }
 
+const fn build_uni_low() -> [u8; 0x1B1] {
+    let mut t = [0xFFu8; 0x1B1];
+    let mut i = 0usize;
+    while i < VN_SYM_COUNT {
+        let u = TABLE_UNICODE[i] as usize;
+        if u < t.len() {
+            t[u] = i as u8;
+        }
+        i += 1;
+    }
+    t
+}
+
+const fn build_uni_ext() -> [u8; 0x1EFA - 0x1EA0] {
+    let mut t = [0xFFu8; 0x1EFA - 0x1EA0];
+    let mut i = 0usize;
+    while i < VN_SYM_COUNT {
+        let u = TABLE_UNICODE[i] as usize;
+        if u >= 0x1EA0 && u < 0x1EFA {
+            t[u - 0x1EA0] = i as u8;
+        }
+        i += 1;
+    }
+    t
+}
+
+const UNI_LOW: [u8; 0x1B1] = build_uni_low();
+const UNI_EXT: [u8; 0x1EFA - 0x1EA0] = build_uni_ext();
+
 /// Maps a Unicode code unit to a Vietnamese internal symbol (`0..213`), or `None`.
+#[inline]
 pub fn unicode_to_vn_sym_opt(cp: u16) -> Option<usize> {
-    static SORTED: OnceLock<Vec<(u16, u16)>> = OnceLock::new();
-    let table = SORTED.get_or_init(|| {
-        let mut v: Vec<(u16, u16)> = TABLE_UNICODE
-            .iter()
-            .enumerate()
-            .map(|(i, &u)| (u, i as u16))
-            .collect();
-        v.sort_by_key(|&(u, _)| u);
-        v
-    });
-    table
-        .binary_search_by_key(&cp, |&(u, _)| u)
-        .ok()
-        .map(|pos| table[pos].1 as usize)
+    let idx = if cp <= 0x01B0 {
+        UNI_LOW[cp as usize]
+    } else if (0x1EA0..=0x1EF9).contains(&cp) {
+        UNI_EXT[(cp - 0x1EA0) as usize]
+    } else {
+        match cp {
+            0x02C6 => 193,
+            0x02DC => 206,
+            0x2013 => 204,
+            0x2014 => 205,
+            0x2018 => 199,
+            0x2019 => 200,
+            0x201C => 201,
+            0x201D => 202,
+            0x201E => 189,
+            0x2020 => 191,
+            0x2021 => 192,
+            0x2022 => 203,
+            0x2026 => 190,
+            0x2030 => 194,
+            0x2039 => 196,
+            0x203A => 209,
+            0x20A1 => 187,
+            0x20AC => 186,
+            0x2122 => 207,
+            _ => 0xFF,
+        }
+    };
+    if idx == 0xFF { None } else { Some(idx as usize) }
 }
 
 /// Maps a Unicode code point to internal format (`0x10000 + sym` if Vietnamese, else raw).
+#[inline]
 pub fn unicode_to_internal(cp: u32) -> u32 {
     if cp <= 0xFFFF {
         if let Some(sym) = unicode_to_vn_sym_opt(cp as u16) {
@@ -318,6 +367,7 @@ pub fn unicode_to_internal(cp: u32) -> u32 {
 }
 
 /// Maps an internal code (`0x10000 + sym`) back to Unicode `u16` (or truncates raw).
+#[inline]
 pub fn internal_to_unicode(ch: u32) -> u32 {
     if (0x10000..0x10000 + VN_SYM_COUNT as u32).contains(&ch) {
         TABLE_UNICODE[(ch - 0x10000) as usize] as u32
@@ -326,29 +376,32 @@ pub fn internal_to_unicode(ch: u32) -> u32 {
     }
 }
 
+const fn build_ascii_alpha_sym() -> [i16; 256] {
+    let mut m = [-1i16; 256];
+    let mut i = 0usize;
+    while i < 26 {
+        m[b'A' as usize + i] = UPPER_ALPHA_SYM[i] as i16;
+        m[b'a' as usize + i] = LOWER_ALPHA_SYM[i] as i16;
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < LATIN1_TO_VN_SYM.len() {
+        let (b, sym) = LATIN1_TO_VN_SYM[j];
+        m[b as usize] = sym as i16;
+        j += 1;
+    }
+    m
+}
+
+pub(crate) const ASCII_ALPHA_SYM: [i16; 256] = build_ascii_alpha_sym();
+
 /// Maps a Unicode code point to its engine alphabet index (`0..186`), or `-1`.
+#[inline]
 pub fn unicode_to_alpha_sym(cp: i32) -> i32 {
-    static ASCII_MAP: OnceLock<[i32; 256]> = OnceLock::new();
-    let map = ASCII_MAP.get_or_init(|| {
-        let mut m = [-1i32; 256];
-        for (i, &sym) in UPPER_ALPHA_SYM.iter().enumerate() {
-            m[b'A' as usize + i] = sym;
-        }
-        for (i, &sym) in LOWER_ALPHA_SYM.iter().enumerate() {
-            m[b'a' as usize + i] = sym;
-        }
-        for &(b, sym) in LATIN1_TO_VN_SYM {
-            m[b as usize] = sym;
-        }
-        m
-    });
-    if cp < 0 {
-        return -1;
+    if (cp as u32) < 256 {
+        return ASCII_ALPHA_SYM[cp as usize] as i32;
     }
-    if cp < 256 {
-        return map[cp as usize];
-    }
-    if cp <= 0xFFFF {
+    if (cp as u32) <= 0xFFFF {
         if let Some(sym) = unicode_to_vn_sym_opt(cp as u16) {
             if sym < VN_ALPHA_COUNT {
                 return sym as i32;
@@ -358,29 +411,41 @@ pub fn unicode_to_alpha_sym(cp: i32) -> i32 {
     -1
 }
 
+const fn build_cp1252_map() -> [u32; 256] {
+    let mut arr = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        arr[i] = i as u32;
+        i += 1;
+    }
+    let mut idx = 0usize;
+    while idx < CP1252_EXTRA_BYTES.len() {
+        arr[CP1252_EXTRA_BYTES[idx] as usize] = 0x10000 + 186 + idx as u32;
+        idx += 1;
+    }
+    let mut k = 0usize;
+    while k < 256 {
+        let sym = ASCII_ALPHA_SYM[k] as i32;
+        if sym != -1 {
+            arr[k] = 0x10000 + sym as u32;
+        }
+        k += 1;
+    }
+    arr
+}
+
+const CP1252_TO_INTERNAL: [u32; 256] = build_cp1252_map();
+
 /// Builds the CP1252-compatible byte-to-internal lookup table (matches `dword_1401E1540`).
+#[inline]
 pub fn cp1252_byte_to_internal(b: u8) -> u32 {
-    static MAP: OnceLock<[u32; 256]> = OnceLock::new();
-    let m = MAP.get_or_init(|| {
-        let mut arr: [u32; 256] = std::array::from_fn(|i| i as u32);
-        for (idx, &extra) in CP1252_EXTRA_BYTES.iter().enumerate() {
-            arr[extra as usize] = 0x10000 + 186 + idx as u32;
-        }
-        for i in 0..256 {
-            let sym = unicode_to_alpha_sym(i as i32);
-            if sym != -1 {
-                arr[i] = 0x10000 + sym as u32;
-            }
-        }
-        arr
-    });
-    m[b as usize]
+    CP1252_TO_INTERNAL[b as usize]
 }
 
 /// Precomputed reverse lookup for single-byte charsets (`20..=25`).
-struct SingleByteTables {
-    encode: &'static [u8; VN_SYM_COUNT],
-    decode: [u16; 256], // 0 = pass-through, else sym + 1
+pub(crate) struct SingleByteTables {
+    pub(crate) encode: &'static [u8; VN_SYM_COUNT],
+    pub(crate) decode: [u16; 256], // 0 = pass-through, else sym + 1
 }
 
 impl SingleByteTables {
@@ -400,9 +465,9 @@ impl SingleByteTables {
 }
 
 /// Precomputed reverse lookup for double-byte charsets (`40..=43`).
-struct DoubleByteTables {
-    encode: &'static [u16; VN_SYM_COUNT],
-    first_byte: [u16; 256], // 0 = pass, 0xFFFF = lead-only, else sym + 1
+pub(crate) struct DoubleByteTables {
+    pub(crate) encode: &'static [u16; VN_SYM_COUNT],
+    pub(crate) first_byte: [u16; 256], // 0 = pass, 0xFFFF = lead-only, else sym + 1
     sorted: Vec<(u16, u16)>,
 }
 
@@ -429,9 +494,9 @@ impl DoubleByteTables {
 }
 
 /// Precomputed lookup for Windows CP 1258 (primary + alternate combining encodings).
-struct WinCp1258Tables {
-    encode: &'static [u16; VN_SYM_COUNT],
-    first_byte: [u16; 256],
+pub(crate) struct WinCp1258Tables {
+    pub(crate) encode: &'static [u16; VN_SYM_COUNT],
+    pub(crate) first_byte: [u16; 256],
     sorted: Vec<(u16, u16)>,
 }
 
@@ -490,7 +555,7 @@ impl UnicodeCompTables {
     }
 }
 
-fn single_table(id: CharsetId) -> &'static SingleByteTables {
+pub(crate) fn single_table(id: CharsetId) -> &'static SingleByteTables {
     static T20: OnceLock<SingleByteTables> = OnceLock::new();
     static T21: OnceLock<SingleByteTables> = OnceLock::new();
     static T22: OnceLock<SingleByteTables> = OnceLock::new();
@@ -508,7 +573,7 @@ fn single_table(id: CharsetId) -> &'static SingleByteTables {
     }
 }
 
-fn double_table(id: CharsetId) -> &'static DoubleByteTables {
+pub(crate) fn double_table(id: CharsetId) -> &'static DoubleByteTables {
     static T40: OnceLock<DoubleByteTables> = OnceLock::new();
     static T41: OnceLock<DoubleByteTables> = OnceLock::new();
     static T42: OnceLock<DoubleByteTables> = OnceLock::new();
@@ -522,7 +587,7 @@ fn double_table(id: CharsetId) -> &'static DoubleByteTables {
     }
 }
 
-fn wincp1258_table() -> &'static WinCp1258Tables {
+pub(crate) fn wincp1258_table() -> &'static WinCp1258Tables {
     static T: OnceLock<WinCp1258Tables> = OnceLock::new();
     T.get_or_init(|| WinCp1258Tables::new(&TABLE_WINCP1258, &TABLE_WINCP1258_ALT))
 }
@@ -534,25 +599,25 @@ fn unicode_comp_table() -> &'static UnicodeCompTables {
 
 /// Simple case-sensitive multi-pattern streaming matcher (mirrors UniKey's `PatternMatcher`).
 struct MultiPatternMatcher {
-    states: Vec<usize>,
+    states: [u8; VIQR_ESC_PATTERNS.len()],
 }
 
 impl MultiPatternMatcher {
     fn new() -> Self {
         Self {
-            states: vec![0; VIQR_ESC_PATTERNS.len()],
+            states: [0; VIQR_ESC_PATTERNS.len()],
         }
     }
 
     fn reset(&mut self) {
-        self.states.fill(0);
+        self.states = [0; VIQR_ESC_PATTERNS.len()];
     }
 
     fn feed(&mut self, b: u8) -> bool {
         let mut matched = false;
         for (i, pat) in VIQR_ESC_PATTERNS.iter().enumerate() {
             let bytes = pat.as_bytes();
-            let mut s = self.states[i];
+            let mut s = self.states[i] as usize;
             if bytes[s] == b {
                 s += 1;
             } else if bytes[0] == b {
@@ -564,7 +629,7 @@ impl MultiPatternMatcher {
                 matched = true;
                 s = 0;
             }
-            self.states[i] = s;
+            self.states[i] = s as u8;
         }
         matched
     }
@@ -1012,7 +1077,7 @@ impl CharsetEncoder {
                 if u < 0x80 {
                     out.push(u as u8);
                 } else {
-                    out.extend_from_slice(format!("&#{u};").as_bytes());
+                    push_ncr_dec(u, out);
                 }
             }
             CharsetId::NcrHex => {
@@ -1020,7 +1085,7 @@ impl CharsetEncoder {
                 if u < 0x100 {
                     out.push(u as u8);
                 } else {
-                    out.extend_from_slice(format!("&#x{u:X};").as_bytes());
+                    push_ncr_hex(u, out);
                 }
             }
             CharsetId::UnicodeCString => {
@@ -1029,7 +1094,7 @@ impl CharsetEncoder {
                 {
                     out.push(u as u8);
                 } else {
-                    out.extend_from_slice(format!("\\x{u:X}").as_bytes());
+                    push_cstring_hex(u, out);
                 }
             }
             CharsetId::VnInternal => {
@@ -1187,8 +1252,11 @@ impl CharsetEncoder {
     }
 }
 
-fn push_utf16_scalar(ch: u32, out: &mut Vec<u8>) {
-    if let Some(c) = char::from_u32(ch) {
+#[inline]
+pub(crate) fn push_utf16_scalar(ch: u32, out: &mut Vec<u8>) {
+    if ch < 0x10000 {
+        out.extend_from_slice(&(ch as u16).to_le_bytes());
+    } else if let Some(c) = char::from_u32(ch) {
         let mut buf = [0u16; 2];
         for w in c.encode_utf16(&mut buf) {
             out.extend_from_slice(&w.to_le_bytes());
@@ -1196,6 +1264,77 @@ fn push_utf16_scalar(ch: u32, out: &mut Vec<u8>) {
     } else {
         out.extend_from_slice(&(ch as u16).to_le_bytes());
     }
+}
+
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+#[inline]
+fn push_ncr_dec(mut u: u32, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 16];
+    let mut i = buf.len();
+    i -= 1;
+    buf[i] = b';';
+    if u == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while u > 0 {
+            i -= 1;
+            buf[i] = b'0' + (u % 10) as u8;
+            u /= 10;
+        }
+    }
+    i -= 1;
+    buf[i] = b'#';
+    i -= 1;
+    buf[i] = b'&';
+    out.extend_from_slice(&buf[i..]);
+}
+
+#[inline]
+fn push_ncr_hex(mut u: u32, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 16];
+    let mut i = buf.len();
+    i -= 1;
+    buf[i] = b';';
+    if u == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while u > 0 {
+            i -= 1;
+            buf[i] = HEX_UPPER[(u & 0xF) as usize];
+            u >>= 4;
+        }
+    }
+    i -= 1;
+    buf[i] = b'x';
+    i -= 1;
+    buf[i] = b'#';
+    i -= 1;
+    buf[i] = b'&';
+    out.extend_from_slice(&buf[i..]);
+}
+
+#[inline]
+fn push_cstring_hex(mut u: u32, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 12];
+    let mut i = buf.len();
+    if u == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while u > 0 {
+            i -= 1;
+            buf[i] = HEX_UPPER[(u & 0xF) as usize];
+            u >>= 4;
+        }
+    }
+    i -= 1;
+    buf[i] = b'x';
+    i -= 1;
+    buf[i] = b'\\';
+    out.extend_from_slice(&buf[i..]);
 }
 
 fn hex_val(b: u8) -> u32 {
@@ -1237,6 +1376,15 @@ pub fn convert_bytes(
 
 /// Encodes a slice of internal `u32` codes into `out_charset`.
 pub fn encode_internal_slice(out_charset: CharsetId, codes: &[u32]) -> Vec<u8> {
+    if out_charset == CharsetId::Unicode {
+        let mut out = Vec::with_capacity(codes.len() * 2);
+        for &ch in codes {
+            if ch != u32::MAX {
+                push_utf16_scalar(internal_to_unicode(ch), &mut out);
+            }
+        }
+        return out;
+    }
     let mut enc = CharsetEncoder::new(out_charset, ConvertOptions::default());
     let mut out = Vec::with_capacity(codes.len() * 2);
     for &ch in codes {
@@ -1260,15 +1408,97 @@ pub fn decode_to_internal(in_charset: CharsetId, input: &[u8]) -> Vec<u32> {
     out
 }
 
-/// Encodes a single internal `u32` code into `out_charset` and returns byte count.
+#[inline]
+fn hex_len(u: u32) -> usize {
+    if u == 0 {
+        1
+    } else {
+        ((35 - u.leading_zeros()) >> 2) as usize
+    }
+}
+
+/// Returns the encoded byte length of a single internal `u32` code without allocating.
+#[inline]
 pub fn encoded_len_of_internal(out_charset: CharsetId, ch: u32) -> usize {
     if ch == u32::MAX {
         return 0;
     }
-    let mut enc = CharsetEncoder::new(out_charset, ConvertOptions::default());
-    let mut tmp = Vec::with_capacity(8);
-    enc.write_char(ch, &mut tmp);
-    tmp.len()
+    match out_charset {
+        CharsetId::Unicode => char::from_u32(internal_to_unicode(ch)).map_or(2, |c| c.len_utf16() * 2),
+        CharsetId::UnicodeComp => {
+            if ch >= 0x10000 && (ch - 0x10000) < VN_SYM_COUNT as u32 {
+                if (TABLE_UNICODE_COMP[(ch - 0x10000) as usize] >> 16) != 0 {
+                    4
+                } else {
+                    2
+                }
+            } else {
+                char::from_u32(ch).map_or(2, |c| c.len_utf16() * 2)
+            }
+        }
+        CharsetId::Utf8 | CharsetId::XUtf8 => {
+            char::from_u32(internal_to_unicode(ch)).map_or(1, |c| c.len_utf8())
+        }
+        CharsetId::Tcvn3
+        | CharsetId::Vps
+        | CharsetId::Viscii
+        | CharsetId::BkHcm1
+        | CharsetId::VietwareF
+        | CharsetId::Tcvn3H => 1,
+        CharsetId::VniWin | CharsetId::BkHcm2 | CharsetId::VietwareX | CharsetId::VniMac => {
+            if !(0x10000..0x10000 + VN_SYM_COUNT as u32).contains(&ch) {
+                1
+            } else {
+                let w = double_table(out_charset).encode[(ch - 0x10000) as usize];
+                if (w & 0xFF00) != 0 { 2 } else { 1 }
+            }
+        }
+        CharsetId::WinCp1258 => {
+            if !(0x10000..0x10000 + VN_SYM_COUNT as u32).contains(&ch) {
+                1
+            } else {
+                let w = wincp1258_table().encode[(ch - 0x10000) as usize];
+                if (w & 0xFF00) != 0 { 2 } else { 1 }
+            }
+        }
+        CharsetId::VnInternal => 4,
+        CharsetId::NcrDec => {
+            let u = internal_to_unicode(ch);
+            if u < 0x80 {
+                1
+            } else {
+                3 + u.ilog10() as usize + 1
+            }
+        }
+        CharsetId::NcrHex => {
+            let u = internal_to_unicode(ch);
+            if u < 0x100 { 1 } else { 4 + hex_len(u) }
+        }
+        CharsetId::UnicodeCString => {
+            let u = internal_to_unicode(ch);
+            if u < 0x80 && !(u as u8).is_ascii_hexdigit() && u != b'x' as u32 && u != b'X' as u32 {
+                1
+            } else {
+                2 + hex_len(u)
+            }
+        }
+        CharsetId::Viqr | CharsetId::Utf8Viqr => {
+            if ch >= 0x10000 && (ch - 0x10000) < VN_SYM_COUNT as u32 {
+                let v = TABLE_VIQR[(ch - 0x10000) as usize];
+                if (v & 0x00FF_0000) != 0 {
+                    3
+                } else if (v & 0xFF00) != 0 {
+                    2
+                } else {
+                    1
+                }
+            } else if ch == b'\\' as u32 {
+                2
+            } else {
+                1
+            }
+        }
+    }
 }
 
 /// Converts a file atomically via a temp file in the destination directory.
@@ -1313,4 +1543,111 @@ pub fn convert_file(
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_to_vn_sym_opt_matches_table_unicode_exhaustively() {
+        let mut expected = [None; 65536];
+        for (i, &u) in TABLE_UNICODE.iter().enumerate() {
+            assert!(
+                expected[u as usize].is_none(),
+                "duplicate code unit U+{u:04X} in TABLE_UNICODE"
+            );
+            expected[u as usize] = Some(i);
+        }
+        for cp in 0u32..=0xFFFF {
+            assert_eq!(
+                unicode_to_vn_sym_opt(cp as u16),
+                expected[cp as usize],
+                "mismatch at U+{cp:04X}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoded_len_of_internal_matches_encoder() {
+        let charsets = [
+            CharsetId::Unicode,
+            CharsetId::Utf8,
+            CharsetId::NcrDec,
+            CharsetId::NcrHex,
+            CharsetId::UnicodeComp,
+            CharsetId::WinCp1258,
+            CharsetId::UnicodeCString,
+            CharsetId::VnInternal,
+            CharsetId::Viqr,
+            CharsetId::Utf8Viqr,
+            CharsetId::XUtf8,
+            CharsetId::Tcvn3,
+            CharsetId::Vps,
+            CharsetId::Viscii,
+            CharsetId::BkHcm1,
+            CharsetId::VietwareF,
+            CharsetId::Tcvn3H,
+            CharsetId::VniWin,
+            CharsetId::BkHcm2,
+            CharsetId::VietwareX,
+            CharsetId::VniMac,
+        ];
+        let mut samples = vec![
+            0u32,
+            b'a' as u32,
+            b'Z' as u32,
+            b'0' as u32,
+            b'f' as u32,
+            b'x' as u32,
+            b'X' as u32,
+            b'\\' as u32,
+            b' ' as u32,
+            0x7F,
+            0x80,
+            0xE9,
+            0xFF,
+            0x100,
+            0x1EA1,
+            0xD800,
+            0x1F60A,
+            u32::MAX,
+        ];
+        for i in 0..VN_SYM_COUNT as u32 {
+            samples.push(0x10000 + i);
+        }
+        let mut tmp = Vec::with_capacity(16);
+        for cs in charsets {
+            let is_table_byte_cs = matches!(
+                cs,
+                CharsetId::WinCp1258
+                    | CharsetId::Tcvn3
+                    | CharsetId::Vps
+                    | CharsetId::Viscii
+                    | CharsetId::BkHcm1
+                    | CharsetId::VietwareF
+                    | CharsetId::Tcvn3H
+                    | CharsetId::VniWin
+                    | CharsetId::BkHcm2
+                    | CharsetId::VietwareX
+                    | CharsetId::VniMac
+            );
+            for &ch in &samples {
+                // Single/double-byte CharsetEncoder::write_char assumes ch > 0xFFFF is in VN_SYM_COUNT.
+                if is_table_byte_cs && ch >= 0x10000 + VN_SYM_COUNT as u32 {
+                    continue;
+                }
+                tmp.clear();
+                if ch != u32::MAX {
+                    let mut enc = CharsetEncoder::new(cs, ConvertOptions::default());
+                    enc.write_char(ch, &mut tmp);
+                }
+                assert_eq!(
+                    encoded_len_of_internal(cs, ch),
+                    tmp.len(),
+                    "len mismatch for charset={cs:?} ch=0x{ch:X}"
+                );
+            }
+        }
+    }
 }
