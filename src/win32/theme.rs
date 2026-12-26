@@ -4,12 +4,13 @@
 //! for the system tray context menu, while deferring to system colors whenever Windows
 //! High Contrast mode is active.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -18,10 +19,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     COLOR_HIGHLIGHTTEXT, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
     DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, ExcludeClipRect,
-    FillRect, FrameRect, GetStockObject, GetSysColor, GetTextExtentPoint32W, GetWindowDC, HBRUSH,
-    HDC, HFONT, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID, PtInRect, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGBQUAD, RedrawWindow, ReleaseDC, RoundRect, SRCCOPY,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    FillRect, FrameRect, GetStockObject, GetSysColor, GetTextExtentPoint32W, GetWindowDC, HBITMAP,
+    HBRUSH, HDC, HFONT, HPEN, InvalidateRect, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID, PtInRect,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGBQUAD, RedrawWindow,
+    ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -41,16 +42,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_GETSTATE, BS_AUTOCHECKBOX, BS_CHECKBOX, BS_GROUPBOX, BS_TYPEMASK,
-    BST_FOCUS, BST_PUSHED, CB_ERR, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_GETLBTEXT,
-    CB_GETLBTEXTLEN, CB_SETCURSEL, CBS_DROPDOWNLIST, EnumChildWindows, GWL_EXSTYLE, GWL_STYLE,
-    GetClassNameW, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow,
+    BST_FOCUS, BST_PUSHED, CB_ADDSTRING, CB_DELETESTRING, CB_ERR, CB_GETCURSEL,
+    CB_GETDROPPEDSTATE, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_INSERTSTRING, CB_RESETCONTENT,
+    CB_SETCURSEL, CBS_DROPDOWNLIST, EnumChildWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible,
     KillTimer, SM_CXEDGE, SM_CYEDGE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
-    SPI_SETHIGHCONTRAST, SPI_SETNONCLIENTMETRICS, SendMessageW, SetTimer, SystemParametersInfoW,
-    UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_CAPTURECHANGED, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCPAINT, WM_PAINT,
-    WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_THEMECHANGED, WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
+    SPI_SETCLIENTAREAANIMATION, SPI_SETHIGHCONTRAST, SPI_SETNONCLIENTMETRICS, SendMessageW,
+    SetTimer, SystemParametersInfoW, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_CAPTURECHANGED,
+    WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
+    WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
 };
 
 use crate::win32::{from_wide, get_window_text, pixel_count, reg, to_wide, windows_build_number};
@@ -134,6 +137,18 @@ fn border_brush() -> HBRUSH {
     static BR: OnceLock<SyncBrush> = OnceLock::new();
     BR.get_or_init(|| SyncBrush(unsafe { CreateSolidBrush(DARK_BORDER) } as usize))
         .get()
+}
+
+fn border_pen() -> HPEN {
+    static PEN: OnceLock<SyncBrush> = OnceLock::new();
+    PEN.get_or_init(|| SyncBrush(unsafe { CreatePen(PS_SOLID, 1, DARK_BORDER) } as usize))
+        .get() as HPEN
+}
+
+fn border_focus_pen() -> HPEN {
+    static PEN: OnceLock<SyncBrush> = OnceLock::new();
+    PEN.get_or_init(|| SyncBrush(unsafe { CreatePen(PS_SOLID, 1, DARK_BORDER_FOCUS) } as usize))
+        .get() as HPEN
 }
 
 struct UxThemeFns {
@@ -249,6 +264,15 @@ fn detect_system_dark() -> bool {
         && read_personalize_dark("SystemUsesLightTheme")
 }
 
+const CACHE_UNSET: u8 = 0;
+
+// Cached OS preferences updated in `refresh_system_theme()` to avoid per-message registry and
+// `SystemParametersInfoW` calls in dialog/control procs.
+static CACHED_APP_MODE: AtomicU8 = AtomicU8::new(CACHE_UNSET);
+static CACHED_SYS_DARK: AtomicU8 = AtomicU8::new(CACHE_UNSET);
+static CACHED_DARK_COMBO_SUBAPP: AtomicU8 = AtomicU8::new(CACHE_UNSET);
+static CACHED_CLIENT_ANIM: AtomicU8 = AtomicU8::new(CACHE_UNSET);
+
 // Optional override (0 = none, 1 = Light, 2 = Dark, 3 = HighContrast) used by automated tests.
 static MODE_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 
@@ -263,13 +287,49 @@ pub(crate) fn set_theme_override_for_test(mode: Option<ThemeMode>) {
     MODE_OVERRIDE.store(v, Ordering::Relaxed);
 }
 
-pub fn current_mode() -> ThemeMode {
-    match MODE_OVERRIDE.load(Ordering::Relaxed) {
-        1 => ThemeMode::Light,
-        2 => ThemeMode::Dark,
-        3 => ThemeMode::HighContrast,
-        _ => detect_app_theme_mode(),
+fn encode_theme_mode(mode: ThemeMode) -> u8 {
+    match mode {
+        ThemeMode::Light => 1,
+        ThemeMode::Dark => 2,
+        ThemeMode::HighContrast => 3,
     }
+}
+
+fn decode_theme_mode(v: u8) -> Option<ThemeMode> {
+    match v {
+        1 => Some(ThemeMode::Light),
+        2 => Some(ThemeMode::Dark),
+        3 => Some(ThemeMode::HighContrast),
+        _ => None,
+    }
+}
+
+fn cached_app_theme_mode() -> ThemeMode {
+    if let Some(mode) = decode_theme_mode(CACHED_APP_MODE.load(Ordering::Relaxed)) {
+        return mode;
+    }
+    let mode = detect_app_theme_mode();
+    CACHED_APP_MODE.store(encode_theme_mode(mode), Ordering::Relaxed);
+    mode
+}
+
+fn cached_system_dark() -> bool {
+    match CACHED_SYS_DARK.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let dark = detect_system_dark();
+            CACHED_SYS_DARK.store(if dark { 2 } else { 1 }, Ordering::Relaxed);
+            dark
+        }
+    }
+}
+
+pub fn current_mode() -> ThemeMode {
+    if let Some(mode) = decode_theme_mode(MODE_OVERRIDE.load(Ordering::Relaxed)) {
+        return mode;
+    }
+    cached_app_theme_mode()
 }
 
 pub fn is_dark_mode() -> bool {
@@ -400,7 +460,15 @@ pub fn refresh_system_theme() {
             f();
         }
     }
-    let mode = current_mode();
+    let mode = detect_app_theme_mode();
+    CACHED_APP_MODE.store(encode_theme_mode(mode), Ordering::Relaxed);
+    CACHED_SYS_DARK.store(if detect_system_dark() { 2 } else { 1 }, Ordering::Relaxed);
+    CACHED_DARK_COMBO_SUBAPP.store(CACHE_UNSET, Ordering::Relaxed);
+    CACHED_CLIENT_ANIM.store(CACHE_UNSET, Ordering::Relaxed);
+    invalidate_cached_themes();
+    if !mode.is_dark() {
+        release_combo_scratch();
+    }
     match mode {
         ThemeMode::Dark => set_preferred_app_mode(APP_MODE_ALLOW_DARK),
         ThemeMode::Light => set_preferred_app_mode(APP_MODE_DEFAULT),
@@ -444,11 +512,12 @@ fn popup_menu_theme_action(
 /// Configures UxTheme for the system tray context menu to match `SystemUsesLightTheme`.
 /// Returns `true` when the popup menu will actually render with a dark background.
 pub fn prepare_popup_menu_theme() -> bool {
-    let sys_dark = detect_system_dark();
-    let app_dark = is_dark_mode();
+    let app_mode = current_mode();
+    let sys_dark = cached_system_dark();
+    let app_dark = app_mode.is_dark();
     let ux = uxtheme();
     let Some((mode, dark_menu)) = popup_menu_theme_action(
-        is_high_contrast(),
+        app_mode == ThemeMode::HighContrast,
         sys_dark,
         app_dark,
         ux.set_preferred_app_mode.is_some(),
@@ -485,7 +554,7 @@ pub fn is_theme_change_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
     match msg {
         WM_THEMECHANGED | WM_SYSCOLORCHANGE => true,
         WM_SETTINGCHANGE => {
-            if wp == SPI_SETHIGHCONTRAST as WPARAM {
+            if wp == SPI_SETHIGHCONTRAST as WPARAM || wp == SPI_SETCLIENTAREAANIMATION as WPARAM {
                 return true;
             }
             if lp == 0 {
@@ -575,19 +644,30 @@ fn select_dark_combo_subapp(text_color: Option<COLORREF>) -> &'static str {
 }
 
 fn dark_combo_subapp() -> &'static str {
-    let text_color = unsafe {
-        // Use a null HWND so a previously applied SetWindowTheme does not shadow the lookup.
-        let ht = OpenThemeData(ptr::null_mut(), to_wide("DarkMode_DarkTheme::ComboBox").as_ptr());
-        if ht != 0 {
-            let mut color: COLORREF = 0;
-            let hr = GetThemeColor(ht, CP_READONLY, CBRO_NORMAL, TMT_TEXTCOLOR, &mut color);
-            CloseThemeData(ht);
-            if hr == 0 { Some(color) } else { None }
-        } else {
-            None
+    match CACHED_DARK_COMBO_SUBAPP.load(Ordering::Relaxed) {
+        1 => "DarkMode_CFD",
+        2 => "DarkMode_DarkTheme",
+        _ => {
+            let text_color = unsafe {
+                // Use a null HWND so a previously applied SetWindowTheme does not shadow the lookup.
+                let ht = OpenThemeData(ptr::null_mut(), to_wide("DarkMode_DarkTheme::ComboBox").as_ptr());
+                if ht != 0 {
+                    let mut color: COLORREF = 0;
+                    let hr = GetThemeColor(ht, CP_READONLY, CBRO_NORMAL, TMT_TEXTCOLOR, &mut color);
+                    CloseThemeData(ht);
+                    if hr == 0 { Some(color) } else { None }
+                } else {
+                    None
+                }
+            };
+            let subapp = select_dark_combo_subapp(text_color);
+            CACHED_DARK_COMBO_SUBAPP.store(
+                if subapp == "DarkMode_DarkTheme" { 2 } else { 1 },
+                Ordering::Relaxed,
+            );
+            subapp
         }
-    };
-    select_dark_combo_subapp(text_color)
+    }
 }
 
 /// Returns `(subapp, sub_id)` for `ListBox` and `ComboLBox` (`ComboBox` popup list).
@@ -791,7 +871,6 @@ fn paint_client_edge_border(hwnd: HWND) {
         return;
     }
     let focused = unsafe { GetFocus() == hwnd };
-    let border_color = if focused { DARK_BORDER_FOCUS } else { DARK_BORDER };
 
     unsafe {
         let hdc = GetWindowDC(hwnd);
@@ -808,14 +887,13 @@ fn paint_client_edge_border(hwnd: HWND) {
         FillRect(hdc, &left_inner, inner_brush);
         FillRect(hdc, &right_inner, inner_brush);
 
-        let pen = CreatePen(PS_SOLID, 1, border_color);
+        let pen = if focused { border_focus_pen() } else { border_pen() };
         let old_pen = SelectObject(hdc, pen);
         let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let radius = scale(3, dpi);
         RoundRect(hdc, 0, 0, w, h, radius, radius);
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
-        DeleteObject(pen);
         ReleaseDC(hwnd, hdc);
     }
 }
@@ -888,13 +966,10 @@ fn paint_dark_checkbox(hwnd: HWND) {
             (false, true, false, false) => CBS_UNCHECKEDNORMAL,
         };
 
-        let htheme = OpenThemeData(hwnd, to_wide("Button").as_ptr());
+        let htheme = cached_button_theme(hwnd);
         let drew_themed = htheme != 0
             && DrawThemeBackground(htheme, hdc, BP_CHECKBOX, theme_part_state, &box_rc, ptr::null())
                 == 0;
-        if htheme != 0 {
-            CloseThemeData(htheme);
-        }
         if !drew_themed {
             let fill_color = if checked && enabled {
                 DARK_CHECK_ACCENT
@@ -1015,14 +1090,12 @@ fn paint_dark_groupbox(hwnd: HWND) {
             );
         }
 
-        let pen = CreatePen(PS_SOLID, 1, DARK_BORDER);
-        let old_pen = SelectObject(hdc, pen);
+        let old_pen = SelectObject(hdc, border_pen());
         let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let radius = scale(6, dpi);
         RoundRect(hdc, rc.left, line_top, rc.right, rc.bottom, radius, radius);
         SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
-        DeleteObject(pen);
 
         if !old_font.is_null() {
             SelectObject(hdc, old_font);
@@ -1070,6 +1143,12 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - u * u * u
 }
 
+#[derive(Clone, Copy)]
+struct ComboRects {
+    item: RECT,
+    button: RECT,
+}
+
 struct ComboAnim {
     flags: u8,
     state: ComboVisualState,
@@ -1080,6 +1159,14 @@ struct ComboAnim {
     start: Instant,
     duration_ms: u32,
     timer_active: bool,
+    htheme: isize,
+    theme_loaded: bool,
+    transition_durations: [i32; 16],
+    cached_text: Vec<u16>,
+    text_dirty: bool,
+    cached_rects: Option<ComboRects>,
+    cached_size: (i32, i32),
+    cached_dpi: u32,
 }
 
 impl ComboAnim {
@@ -1095,7 +1182,25 @@ impl ComboAnim {
             start: now,
             duration_ms: 0,
             timer_active: false,
+            htheme: 0,
+            theme_loaded: false,
+            transition_durations: [-1; 16],
+            cached_text: Vec::new(),
+            text_dirty: true,
+            cached_rects: None,
+            cached_size: (0, 0),
+            cached_dpi: 0,
         }
+    }
+
+    fn invalidate_theme(&mut self) -> isize {
+        let old = self.htheme;
+        self.htheme = 0;
+        self.theme_loaded = false;
+        self.transition_durations = [-1; 16];
+        self.cached_rects = None;
+        self.text_dirty = true;
+        old
     }
 
     fn sample(&self, now: Instant) -> (COLORREF, COLORREF, bool) {
@@ -1129,6 +1234,163 @@ impl ComboAnim {
     }
 }
 
+struct ComboScratch {
+    mem_dc: HDC,
+    hbmp: HBITMAP,
+    old_bmp: *mut c_void,
+    bits: *mut u32,
+    cap_w: i32,
+    cap_h: i32,
+}
+
+impl Default for ComboScratch {
+    fn default() -> Self {
+        Self {
+            mem_dc: ptr::null_mut(),
+            hbmp: ptr::null_mut(),
+            old_bmp: ptr::null_mut(),
+            bits: ptr::null_mut(),
+            cap_w: 0,
+            cap_h: 0,
+        }
+    }
+}
+
+impl ComboScratch {
+    unsafe fn release(&mut self) {
+        if !self.mem_dc.is_null() {
+            if !self.old_bmp.is_null() {
+                unsafe { SelectObject(self.mem_dc, self.old_bmp) };
+                self.old_bmp = ptr::null_mut();
+            }
+            unsafe { DeleteDC(self.mem_dc) };
+            self.mem_dc = ptr::null_mut();
+        }
+        if !self.hbmp.is_null() {
+            unsafe { DeleteObject(self.hbmp) };
+            self.hbmp = ptr::null_mut();
+        }
+        self.bits = ptr::null_mut();
+        self.cap_w = 0;
+        self.cap_h = 0;
+    }
+
+    unsafe fn ensure(&mut self, hdc: HDC, w: i32, h: i32) -> Option<(HDC, &mut [u32], usize)> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        if self.mem_dc.is_null() || self.hbmp.is_null() || w > self.cap_w || h > self.cap_h {
+            let new_w = w.max(self.cap_w);
+            let new_h = h.max(self.cap_h);
+            let px_count = pixel_count(new_w, new_h)?;
+            unsafe { self.release() };
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: new_w,
+                    biHeight: -new_h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [RGBQUAD::default()],
+            };
+            let mut bits: *mut c_void = ptr::null_mut();
+            let hbmp = unsafe {
+                CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0)
+            };
+            let mem_dc = unsafe { CreateCompatibleDC(hdc) };
+            let px_ptr = bits.cast::<u32>();
+            if hbmp.is_null() || px_ptr.is_null() || mem_dc.is_null() {
+                if !mem_dc.is_null() {
+                    unsafe { DeleteDC(mem_dc) };
+                }
+                if !hbmp.is_null() {
+                    unsafe { DeleteObject(hbmp) };
+                }
+                return None;
+            }
+            let old_bmp = unsafe { SelectObject(mem_dc, hbmp) };
+            let _ = px_count;
+            self.mem_dc = mem_dc;
+            self.hbmp = hbmp;
+            self.old_bmp = old_bmp;
+            self.bits = px_ptr;
+            self.cap_w = new_w;
+            self.cap_h = new_h;
+        }
+        let total = pixel_count(self.cap_w, self.cap_h)?;
+        // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
+        let pixels = unsafe { std::slice::from_raw_parts_mut(self.bits, total) };
+        Some((self.mem_dc, pixels, self.cap_w as usize))
+    }
+}
+
+impl Drop for ComboScratch {
+    fn drop(&mut self) {
+        unsafe { self.release() };
+    }
+}
+
+thread_local! {
+    static COMBO_SCRATCH: RefCell<ComboScratch> = RefCell::new(ComboScratch::default());
+}
+
+fn release_combo_scratch() {
+    COMBO_SCRATCH.with(|s| unsafe { s.borrow_mut().release() });
+}
+
+fn button_themes() -> &'static Mutex<HashMap<usize, isize>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, isize>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_button_theme(hwnd: HWND) -> isize {
+    let key = hwnd as usize;
+    if let Some(&ht) = button_themes().lock().unwrap().get(&key) {
+        return ht;
+    }
+    let ht = unsafe { OpenThemeData(hwnd, to_wide("Button").as_ptr()) };
+    button_themes().lock().unwrap().insert(key, ht);
+    ht
+}
+
+fn clear_button_theme(hwnd: HWND) {
+    if let Some(ht) = button_themes().lock().unwrap().remove(&(hwnd as usize)) {
+        if ht != 0 {
+            unsafe { CloseThemeData(ht) };
+        }
+    }
+}
+
+fn invalidate_cached_themes() {
+    let old_btn: Vec<isize> = button_themes()
+        .lock()
+        .unwrap()
+        .drain()
+        .map(|(_, ht)| ht)
+        .collect();
+    for ht in old_btn {
+        if ht != 0 {
+            unsafe { CloseThemeData(ht) };
+        }
+    }
+    let old_combo: Vec<isize> = {
+        let mut map = combo_states().lock().unwrap();
+        map.values_mut().map(|s| s.invalidate_theme()).collect()
+    };
+    for ht in old_combo {
+        if ht != 0 {
+            unsafe { CloseThemeData(ht) };
+        }
+    }
+}
+
 fn combo_states() -> &'static Mutex<HashMap<usize, ComboAnim>> {
     static STATES: OnceLock<Mutex<HashMap<usize, ComboAnim>>> = OnceLock::new();
     STATES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1154,18 +1416,49 @@ fn update_combo_flags(hwnd: HWND, f: impl FnOnce(u8) -> u8) -> bool {
     old != entry.flags
 }
 
-fn clear_combo_state(hwnd: HWND) {
-    let stop_timer = combo_states()
-        .lock()
-        .unwrap()
-        .remove(&(hwnd as usize))
-        .is_some_and(|s| s.timer_active);
-    if stop_timer {
-        unsafe { KillTimer(hwnd, COMBO_ANIM_TIMER_ID) };
+fn invalidate_combo_text(hwnd: HWND) {
+    if let Some(entry) = combo_states().lock().unwrap().get_mut(&(hwnd as usize)) {
+        entry.text_dirty = true;
     }
 }
 
-fn client_area_animations_enabled() -> bool {
+fn invalidate_combo_layout(hwnd: HWND) {
+    if let Some(entry) = combo_states().lock().unwrap().get_mut(&(hwnd as usize)) {
+        entry.cached_rects = None;
+    }
+}
+
+fn invalidate_combo_theme(hwnd: HWND) {
+    let old_ht = combo_states()
+        .lock()
+        .unwrap()
+        .get_mut(&(hwnd as usize))
+        .map_or(0, |entry| entry.invalidate_theme());
+    if old_ht != 0 {
+        unsafe { CloseThemeData(old_ht) };
+    }
+}
+
+fn clear_combo_state(hwnd: HWND) {
+    let (removed, is_empty) = {
+        let mut map = combo_states().lock().unwrap();
+        let removed = map.remove(&(hwnd as usize));
+        (removed, map.is_empty())
+    };
+    if let Some(s) = removed {
+        if s.timer_active {
+            unsafe { KillTimer(hwnd, COMBO_ANIM_TIMER_ID) };
+        }
+        if s.htheme != 0 {
+            unsafe { CloseThemeData(s.htheme) };
+        }
+    }
+    if is_empty {
+        release_combo_scratch();
+    }
+}
+
+fn query_client_area_animations_enabled() -> bool {
     let mut enabled: i32 = 1;
     unsafe {
         if SystemParametersInfoW(
@@ -1182,13 +1475,83 @@ fn client_area_animations_enabled() -> bool {
     }
 }
 
+fn client_area_animations_enabled() -> bool {
+    match CACHED_CLIENT_ANIM.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let enabled = query_client_area_animations_enabled();
+            CACHED_CLIENT_ANIM.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+            enabled
+        }
+    }
+}
+
+fn ensure_combo_theme(hwnd: HWND) -> isize {
+    let key = hwnd as usize;
+    {
+        let map = combo_states().lock().unwrap();
+        if let Some(entry) = map.get(&key) {
+            if entry.theme_loaded {
+                return entry.htheme;
+            }
+        }
+    }
+    let ht = unsafe { OpenThemeData(hwnd, to_wide("ComboBox").as_ptr()) };
+    let mut map = combo_states().lock().unwrap();
+    if let Some(entry) = map.get_mut(&key) {
+        if entry.htheme != 0 && entry.htheme != ht {
+            let old = entry.htheme;
+            entry.htheme = ht;
+            entry.theme_loaded = true;
+            drop(map);
+            unsafe { CloseThemeData(old) };
+            return ht;
+        }
+        entry.htheme = ht;
+        entry.theme_loaded = true;
+        return ht;
+    }
+    drop(map);
+    if ht != 0 {
+        unsafe { CloseThemeData(ht) };
+    }
+    0
+}
+
+fn combo_transition_idx(from: ComboVisualState, to: ComboVisualState) -> usize {
+    ((from as usize - 1) << 2) | (to as usize - 1)
+}
+
+fn combo_transition_fallback_ms(from: ComboVisualState, to: ComboVisualState) -> u32 {
+    match (from, to) {
+        (ComboVisualState::Normal, ComboVisualState::Hot) => 225,
+        (ComboVisualState::Hot, ComboVisualState::Normal) => 635,
+        (_, ComboVisualState::Pressed) => 150,
+        (ComboVisualState::Pressed, _) => 225,
+        (_, ComboVisualState::Disabled) => 150,
+        (ComboVisualState::Disabled, _) => 375,
+        _ => 0,
+    }
+}
+
 fn combo_transition_duration_ms(hwnd: HWND, from: ComboVisualState, to: ComboVisualState) -> u32 {
     if from == to || !client_area_animations_enabled() {
         return 0;
     }
-    let native = unsafe {
-        let ht = OpenThemeData(hwnd, to_wide("ComboBox").as_ptr());
-        if ht != 0 {
+    let idx = combo_transition_idx(from, to);
+    {
+        let map = combo_states().lock().unwrap();
+        if let Some(entry) = map.get(&(hwnd as usize)) {
+            let cached = entry.transition_durations[idx];
+            if cached >= 0 {
+                return cached as u32;
+            }
+        }
+    }
+    let ht = ensure_combo_theme(hwnd);
+    let native = if ht != 0 {
+        unsafe {
             let mut ms: u32 = 0;
             let hr = GetThemeTransitionDuration(
                 ht,
@@ -1198,21 +1561,16 @@ fn combo_transition_duration_ms(hwnd: HWND, from: ComboVisualState, to: ComboVis
                 TMT_TRANSITIONDURATIONS,
                 &mut ms,
             );
-            CloseThemeData(ht);
             if hr == 0 && ms > 0 { Some(ms) } else { None }
-        } else {
-            None
         }
+    } else {
+        None
     };
-    native.unwrap_or(match (from, to) {
-        (ComboVisualState::Normal, ComboVisualState::Hot) => 225,
-        (ComboVisualState::Hot, ComboVisualState::Normal) => 635,
-        (_, ComboVisualState::Pressed) => 150,
-        (ComboVisualState::Pressed, _) => 225,
-        (_, ComboVisualState::Disabled) => 150,
-        (ComboVisualState::Disabled, _) => 375,
-        _ => 0,
-    })
+    let resolved = native.unwrap_or_else(|| combo_transition_fallback_ms(from, to));
+    if let Some(entry) = combo_states().lock().unwrap().get_mut(&(hwnd as usize)) {
+        entry.transition_durations[idx] = resolved as i32;
+    }
+    resolved
 }
 
 fn current_combo_visual_state(hwnd: HWND) -> ComboVisualState {
@@ -1227,11 +1585,10 @@ fn current_combo_visual_state(hwnd: HWND) -> ComboVisualState {
 fn sync_combo_animation(hwnd: HWND, target: ComboVisualState) -> (COLORREF, COLORREF, COLORREF) {
     let now = Instant::now();
     let (_, _, text_color) = target.colors();
+    let key = hwnd as usize;
     let prev_state = {
         let mut map = combo_states().lock().unwrap();
-        let entry = map
-            .entry(hwnd as usize)
-            .or_insert_with(|| ComboAnim::new(target, now));
+        let entry = map.entry(key).or_insert_with(|| ComboAnim::new(target, now));
         entry.state
     };
     let duration_ms = if prev_state != target {
@@ -1241,9 +1598,7 @@ fn sync_combo_animation(hwnd: HWND, target: ComboVisualState) -> (COLORREF, COLO
     };
     let (fill, border, start_timer, stop_timer) = {
         let mut map = combo_states().lock().unwrap();
-        let entry = map
-            .entry(hwnd as usize)
-            .or_insert_with(|| ComboAnim::new(target, now));
+        let entry = map.entry(key).or_insert_with(|| ComboAnim::new(target, now));
         let transitioned = entry.transition_to(target, now, duration_ms);
         let (fill, border, done) = entry.sample(now);
         let start_timer = transitioned && duration_ms > 0 && !entry.timer_active;
@@ -1259,12 +1614,57 @@ fn sync_combo_animation(hwnd: HWND, target: ComboVisualState) -> (COLORREF, COLO
     if start_timer {
         let started = unsafe { SetTimer(hwnd, COMBO_ANIM_TIMER_ID, COMBO_ANIM_FRAME_MS, None) != 0 };
         if started {
-            if let Some(entry) = combo_states().lock().unwrap().get_mut(&(hwnd as usize)) {
+            if let Some(entry) = combo_states().lock().unwrap().get_mut(&key) {
                 entry.timer_active = true;
             }
         }
     }
     (fill, border, text_color)
+}
+
+fn handle_combo_anim_timer(hwnd: HWND) {
+    if !is_dark_mode() {
+        clear_combo_state(hwnd);
+        return;
+    }
+    if unsafe { IsWindowVisible(hwnd) == 0 } {
+        let (stop_timer, _) = {
+            let mut map = combo_states().lock().unwrap();
+            if let Some(entry) = map.get_mut(&(hwnd as usize)) {
+                let stop = entry.timer_active;
+                entry.timer_active = false;
+                entry.duration_ms = 0;
+                (stop, ())
+            } else {
+                (false, ())
+            }
+        };
+        if stop_timer {
+            unsafe { KillTimer(hwnd, COMBO_ANIM_TIMER_ID) };
+        }
+        return;
+    }
+    let now = Instant::now();
+    let stop_timer = {
+        let mut map = combo_states().lock().unwrap();
+        if let Some(entry) = map.get_mut(&(hwnd as usize)) {
+            let done = entry.duration_ms == 0
+                || now.saturating_duration_since(entry.start)
+                    >= Duration::from_millis(entry.duration_ms as u64);
+            if done && entry.timer_active {
+                entry.timer_active = false;
+                true
+            } else {
+                false
+            }
+        } else {
+            true
+        }
+    };
+    if stop_timer {
+        unsafe { KillTimer(hwnd, COMBO_ANIM_TIMER_ID) };
+    }
+    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
 }
 
 #[cfg(test)]
@@ -1302,8 +1702,9 @@ fn blend_bgra(bg: COLORREF, fg: COLORREF, alpha: f32) -> u32 {
     0xFF00_0000 | (r << 16) | (g << 8) | b
 }
 
-fn fill_rounded_box_dib(
+fn fill_rounded_box_dib_strided(
     pixels: &mut [u32],
+    stride: usize,
     w: usize,
     h: usize,
     radius: f32,
@@ -1314,35 +1715,148 @@ fn fill_rounded_box_dib(
     let wf = w as f32;
     let hf = h as f32;
     let r = radius.min(wf * 0.5).min(hf * 0.5).max(0.0);
+    let band = (r + 1.5).ceil() as usize;
+    let eval_px = |px: f32, py: f32| -> u32 {
+        let sd = rounded_box_sdf(px, py, wf, hf, r);
+        let outer_cov = (0.5 - sd).clamp(0.0, 1.0);
+        let inner_cov = (-0.5 - sd).clamp(0.0, 1.0);
+        let with_border = blend_colorref(bg, border, outer_cov);
+        blend_bgra(with_border, fill, inner_cov)
+    };
+
+    if w <= band * 2 || h <= band * 2 {
+        for y in 0..h {
+            let py = y as f32 + 0.5;
+            let row = y * stride;
+            for x in 0..w {
+                pixels[row + x] = eval_px(x as f32 + 0.5, py);
+            }
+        }
+        return;
+    }
+
+    let mid_y = h / 2;
+    let mid_py = mid_y as f32 + 0.5;
+    let border_edge_l = eval_px(0.5, mid_py);
+    let border_edge_r = eval_px(wf - 0.5, mid_py);
+    let fill_px = blend_bgra(fill, fill, 0.0);
+
     for y in 0..h {
         let py = y as f32 + 0.5;
-        let row = y * w;
-        for x in 0..w {
-            let px = x as f32 + 0.5;
-            let sd = rounded_box_sdf(px, py, wf, hf, r);
-            let outer_cov = (0.5 - sd).clamp(0.0, 1.0);
-            let inner_cov = (-0.5 - sd).clamp(0.0, 1.0);
-            let with_border = blend_colorref(bg, border, outer_cov);
-            pixels[row + x] = blend_bgra(with_border, fill, inner_cov);
+        let row = y * stride;
+        if y < band || y >= h - band {
+            for x in 0..band {
+                pixels[row + x] = eval_px(x as f32 + 0.5, py);
+            }
+            let mid_px = eval_px(band as f32 + 0.5, py);
+            pixels[row + band..row + w - band].fill(mid_px);
+            for x in (w - band)..w {
+                pixels[row + x] = eval_px(x as f32 + 0.5, py);
+            }
+        } else {
+            pixels[row] = border_edge_l;
+            pixels[row + 1..row + w - 1].fill(fill_px);
+            pixels[row + w - 1] = border_edge_r;
         }
     }
 }
 
-fn combo_selected_text(hwnd: HWND) -> String {
+#[cfg(test)]
+fn fill_rounded_box_dib(
+    pixels: &mut [u32],
+    w: usize,
+    h: usize,
+    radius: f32,
+    bg: COLORREF,
+    border: COLORREF,
+    fill: COLORREF,
+) {
+    fill_rounded_box_dib_strided(pixels, w, w, h, radius, bg, border, fill);
+}
+
+fn read_combo_selected_text_wide(hwnd: HWND, out: &mut Vec<u16>) {
+    out.clear();
     let sel = unsafe { SendMessageW(hwnd, CB_GETCURSEL, 0, 0) } as i32;
     if sel == CB_ERR {
-        return String::new();
+        return;
     }
     let len = unsafe { SendMessageW(hwnd, CB_GETLBTEXTLEN, sel as WPARAM, 0) } as i32;
     if len <= 0 {
-        return String::new();
+        return;
     }
-    let mut buf = vec![0u16; len as usize + 1];
-    let copied = unsafe { SendMessageW(hwnd, CB_GETLBTEXT, sel as WPARAM, buf.as_mut_ptr() as LPARAM) } as i32;
+    out.resize(len as usize + 1, 0);
+    let copied =
+        unsafe { SendMessageW(hwnd, CB_GETLBTEXT, sel as WPARAM, out.as_mut_ptr() as LPARAM) }
+            as i32;
     if copied <= 0 {
-        return String::new();
+        out.clear();
+        return;
     }
-    from_wide(&buf[..copied as usize])
+    out.truncate(copied as usize);
+    out.push(0);
+}
+
+fn cached_combo_text_and_rects(hwnd: HWND, w: i32, h: i32, dpi: u32) -> (Vec<u16>, Option<ComboRects>) {
+    let key = hwnd as usize;
+    let (need_text, need_rects, existing_text, existing_rects) = {
+        let map = combo_states().lock().unwrap();
+        if let Some(entry) = map.get(&key) {
+            let need_rects = entry.cached_rects.is_none()
+                || entry.cached_size != (w, h)
+                || entry.cached_dpi != dpi;
+            (
+                entry.text_dirty,
+                need_rects,
+                if entry.text_dirty {
+                    Vec::new()
+                } else {
+                    entry.cached_text.clone()
+                },
+                if need_rects { None } else { entry.cached_rects },
+            )
+        } else {
+            (true, true, Vec::new(), None)
+        }
+    };
+
+    let text = if need_text {
+        let mut buf = Vec::new();
+        read_combo_selected_text_wide(hwnd, &mut buf);
+        buf
+    } else {
+        existing_text
+    };
+
+    let rects = if need_rects {
+        let mut info = COMBOBOXINFO::default();
+        info.cbSize = std::mem::size_of::<COMBOBOXINFO>() as u32;
+        if unsafe { GetComboBoxInfo(hwnd, &mut info) } != 0 {
+            Some(ComboRects {
+                item: info.rcItem,
+                button: info.rcButton,
+            })
+        } else {
+            None
+        }
+    } else {
+        existing_rects
+    };
+
+    if need_text || need_rects {
+        if let Some(entry) = combo_states().lock().unwrap().get_mut(&key) {
+            if need_text {
+                entry.cached_text.clone_from(&text);
+                entry.text_dirty = false;
+            }
+            if need_rects {
+                entry.cached_rects = rects;
+                entry.cached_size = (w, h);
+                entry.cached_dpi = dpi;
+            }
+        }
+    }
+
+    (text, rects)
 }
 
 fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
@@ -1360,75 +1874,59 @@ fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
     unsafe { GetClientRect(hwnd, &mut rc) };
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
-    if let Some(px_count) = pixel_count(w, h) {
+    if pixel_count(w, h).is_some() {
         let dpi = dpi_for_window(hwnd);
         let target = current_combo_visual_state(hwnd);
         let enabled = target != ComboVisualState::Disabled;
         let focused = unsafe { GetFocus() == hwnd };
         let ui_state = unsafe { SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) } as u32;
         let (fill, border, text_color) = sync_combo_animation(hwnd, target);
+        let (wtext, rects_opt) = cached_combo_text_and_rects(hwnd, w, h, dpi);
+        let ht = ensure_combo_theme(hwnd);
 
-        unsafe {
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h, // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                },
-                bmiColors: [RGBQUAD::default()],
+        COMBO_SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            let Some((mem_dc, pixels, stride)) = (unsafe { scratch.ensure(hdc, w, h) }) else {
+                return;
             };
-            let mut bits: *mut c_void = ptr::null_mut();
-            let hbmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-            let mem_dc = CreateCompatibleDC(hdc);
-            let px_ptr = bits.cast::<u32>();
-            if !hbmp.is_null() && !px_ptr.is_null() && !mem_dc.is_null() {
-                // `CreateDIBSection` guarantees 4-byte alignment for 32-bpp DIB buffers.
-                let pixels = std::slice::from_raw_parts_mut(px_ptr, px_count);
-                let radius = 3.5 * (dpi as f32 / 96.0);
-                fill_rounded_box_dib(pixels, w as usize, h as usize, radius, DARK_BG, border, fill);
+            let radius = 3.5 * (dpi as f32 / 96.0);
+            fill_rounded_box_dib_strided(
+                pixels,
+                stride,
+                w as usize,
+                h as usize,
+                radius,
+                DARK_BG,
+                border,
+                fill,
+            );
 
-                let old_bmp = SelectObject(mem_dc, hbmp);
-                let mut cbi = COMBOBOXINFO::default();
-                cbi.cbSize = std::mem::size_of::<COMBOBOXINFO>() as u32;
-                let has_cbi = GetComboBoxInfo(hwnd, &mut cbi) != 0;
+            let btn_rc = match rects_opt {
+                Some(r) if r.button.right > r.button.left => r.button,
+                _ => RECT {
+                    left: (w - scale(20, dpi)).max(0),
+                    top: 0,
+                    right: (w - scale(2, dpi)).max(0),
+                    bottom: h,
+                },
+            };
+            let mut text_rc = match rects_opt {
+                Some(r) if r.item.right > r.item.left => RECT {
+                    left: r.item.left + scale(1, dpi),
+                    top: 0,
+                    right: r.item.right.min(btn_rc.left),
+                    bottom: h,
+                },
+                _ => RECT {
+                    left: scale(4, dpi),
+                    top: 0,
+                    right: btn_rc.left,
+                    bottom: h,
+                },
+            };
 
-                let btn_rc = if has_cbi && cbi.rcButton.right > cbi.rcButton.left {
-                    cbi.rcButton
-                } else {
-                    RECT {
-                        left: (w - scale(20, dpi)).max(0),
-                        top: 0,
-                        right: (w - scale(2, dpi)).max(0),
-                        bottom: h,
-                    }
-                };
-                let mut text_rc = if has_cbi && cbi.rcItem.right > cbi.rcItem.left {
-                    RECT {
-                        left: cbi.rcItem.left + scale(1, dpi),
-                        top: 0,
-                        right: cbi.rcItem.right.min(btn_rc.left),
-                        bottom: h,
-                    }
-                } else {
-                    RECT {
-                        left: scale(4, dpi),
-                        top: 0,
-                        right: btn_rc.left,
-                        bottom: h,
-                    }
-                };
-
-                let text = combo_selected_text(hwnd);
-                if !text.is_empty() {
-                    let wtext = to_wide(&text);
+            unsafe {
+                if !wtext.is_empty() {
                     let font = SendMessageW(hwnd, WM_GETFONT, 0, 0) as HFONT;
                     let old_font = if !font.is_null() {
                         SelectObject(mem_dc, font)
@@ -1449,33 +1947,33 @@ fn paint_dark_combobox(hwnd: HWND, print_hdc: HDC) {
                     }
                 }
 
-                // Open the window's active ComboBox theme and draw only the transparent chevron glyph.
-                let ht = OpenThemeData(hwnd, to_wide("ComboBox").as_ptr());
+                // Draw only the transparent chevron glyph from the cached ComboBox theme handle.
                 if ht != 0 {
                     let state = if enabled { CBRO_NORMAL } else { CBRO_DISABLED };
-                    DrawThemeBackground(ht, mem_dc, CP_DROPDOWNBUTTONRIGHT, state, &btn_rc, ptr::null());
-                    CloseThemeData(ht);
+                    DrawThemeBackground(
+                        ht,
+                        mem_dc,
+                        CP_DROPDOWNBUTTONRIGHT,
+                        state,
+                        &btn_rc,
+                        ptr::null(),
+                    );
                 }
 
-                if focused && enabled && (ui_state & UISF_HIDEFOCUS) == 0 && has_cbi {
-                    let focus_rc = cbi.rcItem;
-                    if focus_rc.right > focus_rc.left && focus_rc.bottom > focus_rc.top {
-                        SetTextColor(mem_dc, DARK_TEXT);
-                        SetBkColor(mem_dc, fill);
-                        DrawFocusRect(mem_dc, &focus_rc);
+                if focused && enabled && (ui_state & UISF_HIDEFOCUS) == 0 {
+                    if let Some(r) = rects_opt {
+                        let focus_rc = r.item;
+                        if focus_rc.right > focus_rc.left && focus_rc.bottom > focus_rc.top {
+                            SetTextColor(mem_dc, DARK_TEXT);
+                            SetBkColor(mem_dc, fill);
+                            DrawFocusRect(mem_dc, &focus_rc);
+                        }
                     }
                 }
 
                 BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-                SelectObject(mem_dc, old_bmp);
             }
-            if !mem_dc.is_null() {
-                DeleteDC(mem_dc);
-            }
-            if !hbmp.is_null() {
-                DeleteObject(hbmp);
-            }
-        }
+        });
     }
 
     if print_hdc.is_null() {
@@ -1499,17 +1997,17 @@ unsafe extern "system" fn dark_ctrl_subclass(
 ) -> LRESULT {
     if msg == WM_NCDESTROY {
         clear_combo_state(hwnd);
+        clear_button_theme(hwnd);
         unsafe { RemoveWindowSubclass(hwnd, Some(dark_ctrl_subclass), DARK_SUBCLASS_ID) };
         return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
     }
+    if msg == WM_THEMECHANGED {
+        clear_button_theme(hwnd);
+        invalidate_combo_theme(hwnd);
+        return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    }
     if msg == WM_TIMER && wp == COMBO_ANIM_TIMER_ID {
-        if !is_dark_mode() {
-            clear_combo_state(hwnd);
-            return 0;
-        }
-        let target = current_combo_visual_state(hwnd);
-        let _ = sync_combo_animation(hwnd, target);
-        repaint_now(hwnd);
+        handle_combo_anim_timer(hwnd);
         return 0;
     }
     if is_dark_mode() {
@@ -1618,7 +2116,23 @@ unsafe extern "system" fn dark_ctrl_subclass(
                         repaint_now(hwnd);
                         return ret;
                     }
-                    WM_SETFOCUS | WM_UPDATEUISTATE | CB_SETCURSEL => {
+                    WM_SIZE | WM_DPICHANGED => {
+                        let ret = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+                        invalidate_combo_layout(hwnd);
+                        return ret;
+                    }
+                    CB_ADDSTRING | CB_DELETESTRING | CB_INSERTSTRING | CB_RESETCONTENT => {
+                        let ret = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+                        invalidate_combo_text(hwnd);
+                        return ret;
+                    }
+                    CB_SETCURSEL => {
+                        let ret = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+                        invalidate_combo_text(hwnd);
+                        repaint_now(hwnd);
+                        return ret;
+                    }
+                    WM_SETFOCUS | WM_UPDATEUISTATE => {
                         let ret = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
                         repaint_now(hwnd);
                         return ret;
@@ -1794,6 +2308,11 @@ mod tests {
             SPI_SETHIGHCONTRAST as WPARAM,
             1
         ));
+        assert!(is_theme_change_msg(
+            WM_SETTINGCHANGE,
+            SPI_SETCLIENTAREAANIMATION as WPARAM,
+            0
+        ));
         assert!(!is_theme_change_msg(WM_SETTINGCHANGE, 999, 0));
     }
 
@@ -1894,5 +2413,86 @@ mod tests {
         let aa = pixels[1];
         assert_ne!(aa, pixels[0]);
         assert_ne!(aa, pixels[w / 2]);
+    }
+
+    #[test]
+    fn rounded_box_corner_fast_path_matches_full_sdf() {
+        for &(w, h) in &[(1, 1), (5, 5), (20, 12), (32, 24), (246, 23)] {
+            for &radius in &[0.0f32, 3.5, 7.0] {
+                let mut fast = vec![0u32; w * h];
+                fill_rounded_box_dib_strided(
+                    &mut fast,
+                    w,
+                    w,
+                    h,
+                    radius,
+                    DARK_BG,
+                    DARK_COMBO_BORDER_HOT,
+                    DARK_COMBO_BG_HOT,
+                );
+                // Also verify strided layout writes only the logical width inside a larger buffer.
+                let stride = w + 7;
+                let mut strided = vec![0xDEAD_BEEFu32; stride * h];
+                fill_rounded_box_dib_strided(
+                    &mut strided,
+                    stride,
+                    w,
+                    h,
+                    radius,
+                    DARK_BG,
+                    DARK_COMBO_BORDER_HOT,
+                    DARK_COMBO_BG_HOT,
+                );
+
+                let wf = w as f32;
+                let hf = h as f32;
+                let r = radius.min(wf * 0.5).min(hf * 0.5).max(0.0);
+                for y in 0..h {
+                    for x in 0..w {
+                        let sd = rounded_box_sdf(x as f32 + 0.5, y as f32 + 0.5, wf, hf, r);
+                        let outer_cov = (0.5 - sd).clamp(0.0, 1.0);
+                        let inner_cov = (-0.5 - sd).clamp(0.0, 1.0);
+                        let with_border = blend_colorref(DARK_BG, DARK_COMBO_BORDER_HOT, outer_cov);
+                        let expected = blend_bgra(with_border, DARK_COMBO_BG_HOT, inner_cov);
+                        assert_eq!(fast[y * w + x], expected, "mismatch at ({x},{y}) for {w}x{h} r={radius}");
+                        assert_eq!(strided[y * stride + x], expected);
+                    }
+                    for x in w..stride {
+                        assert_eq!(strided[y * stride + x], 0xDEAD_BEEF);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn combo_transition_idx_is_unique_per_pair() {
+        let states = [
+            ComboVisualState::Normal,
+            ComboVisualState::Hot,
+            ComboVisualState::Pressed,
+            ComboVisualState::Disabled,
+        ];
+        let mut seen = [false; 16];
+        for from in states {
+            for to in states {
+                let idx = combo_transition_idx(from, to);
+                assert!(idx < 16);
+                assert!(!seen[idx]);
+                seen[idx] = true;
+            }
+        }
+    }
+
+    #[test]
+    fn theme_cache_round_trips_and_invalidates() {
+        assert_eq!(decode_theme_mode(CACHE_UNSET), None);
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
+            assert_eq!(decode_theme_mode(encode_theme_mode(mode)), Some(mode));
+        }
+        // Populate caches and ensure `refresh_system_theme` leaves valid populated values.
+        refresh_system_theme();
+        assert_ne!(CACHED_APP_MODE.load(Ordering::Relaxed), CACHE_UNSET);
+        assert_ne!(CACHED_SYS_DARK.load(Ordering::Relaxed), CACHE_UNSET);
     }
 }
