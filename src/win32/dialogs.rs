@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
     LBS_USETABSTOPS, LoadCursorW,
     IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
-    PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
+    PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
     SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
     WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE,
@@ -171,7 +171,10 @@ const ENTER_ADD_SUBCLASS_ID: usize = 0x4E55_4541; // "NUEA"
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
 const CONFIG_H_EXPANDED: i32 = 554;
-const CONFIG_H_CONTRACTED: i32 = 130;
+const CONFIG_H_CONTRACTED: i32 = 172;
+const CONFIG_BOTTOM_ROW_Y_EXPANDED: i32 = 514;
+const CONFIG_BOTTOM_ROW_Y_CONTRACTED: i32 = 132;
+const CONFIG_BOTTOM_ROW_IDS: [usize; 4] = [IDC_HELP, IDC_ABOUT, IDC_DEFAULT, IDC_TOOLKIT_BTN];
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
 const MACRO_W: i32 = 512;
@@ -269,6 +272,7 @@ struct UiState {
     keymap: DialogCtx,
     about: DialogCtx,
     tk_swap_to_composite: bool,
+    config_expanded_ctrls: Vec<HWND>,
     hotkey_key_vk: u32,
     macro_edit: MacroTable,
     quirk_edit: Vec<String>,
@@ -291,6 +295,7 @@ fn ui_lock() -> &'static Mutex<UiState> {
             keymap: DialogCtx::default(),
             about: DialogCtx::default(),
             tk_swap_to_composite: false,
+            config_expanded_ctrls: Vec::new(),
             hotkey_key_vk: 0,
             macro_edit: MacroTable::new(),
             quirk_edit: Vec::new(),
@@ -975,6 +980,9 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 fn destroy_dialog_ctx(kind: DialogKind) {
     let (old_font, old_lists, old_big, old_small, old_about_icon) = {
         let mut ui = ui_lock().lock().unwrap();
+        if matches!(kind, DialogKind::Config) {
+            ui.config_expanded_ctrls.clear();
+        }
         if matches!(kind, DialogKind::Toolkit) {
             ui.tk_swap_to_composite = false;
         }
@@ -1450,6 +1458,7 @@ pub fn show_config_dialog() {
         cb.add_with_icon("BUTTON", expand_label, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, expand_icon);
 
         // Advanced options group
+        let expanded_start = cb.ctrls.len();
         cb.add_tr("BUTTON", "Tùy chọn nâng cao", "Advanced options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 98, 0);
         cb.add_tr("BUTTON", "Cho phép đặt dấu tự do", "Allow typing with more freedom", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 150, 220, 20, IDC_FREE_MARKING);
         cb.add_tr("BUTTON", "Đặt dấu oà, uý (thay vì òa, úy)", "Use oa`, uy' (instead of o`a, u'y)", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 174, 220, 20, IDC_MODERN_STYLE);
@@ -1484,12 +1493,20 @@ pub fn show_config_dialog() {
         cb.add_tr("BUTTON", "Chạy với quyền admin", "Run as admin", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 406, 216, 20, IDC_RUN_AS_ADMIN);
         cb.add_tr("BUTTON", "Bật/Tắt theo từng ứng dụng", "Per-app On/Off Mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 428, 216, 20, IDC_PER_APP);
         cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 450, 216, 20, IDC_VIET_GUI);
+        let expanded_ctrls: Vec<HWND> = cb.ctrls[expanded_start..].iter().map(|c| c.hwnd).collect();
+        if !expanded {
+            for &h in &expanded_ctrls {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+        ui_lock().lock().unwrap().config_expanded_ctrls = expanded_ctrls;
 
         // Bottom row
-        cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 514, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 514, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 514, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add_with_icon_tr("BUTTON", "Công cụ chuyển mã", "Encoding Converter", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 330, 514, 158, 28, IDC_TOOLKIT_BTN, icons::REPAIR);
+        let bottom_y = config_bottom_row_y(expanded);
+        cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, bottom_y, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, bottom_y, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, bottom_y, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add_with_icon_tr("BUTTON", "Công cụ chuyển mã", "Encoding Converter", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 330, bottom_y, 158, 28, IDC_TOOLKIT_BTN, icons::REPAIR);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -1623,6 +1640,69 @@ fn prompt_admin_restart(hwnd: HWND, vi: bool) -> bool {
     false
 }
 
+fn config_bottom_row_y(expanded: bool) -> i32 {
+    if expanded {
+        CONFIG_BOTTOM_ROW_Y_EXPANDED
+    } else {
+        CONFIG_BOTTOM_ROW_Y_CONTRACTED
+    }
+}
+
+unsafe fn apply_config_expand_layout(hwnd: HWND, expanded: bool, dpi: u32) {
+    let bottom_y = config_bottom_row_y(expanded);
+    let bottom_hwnds: [HWND; CONFIG_BOTTOM_ROW_IDS.len()] =
+        CONFIG_BOTTOM_ROW_IDS.map(|id| unsafe { get_dlg_item(hwnd, id) });
+    let (expanded_ctrls, bottom_ctrls) = {
+        let mut ui = ui_lock().lock().unwrap();
+        let expanded_ctrls = ui.config_expanded_ctrls.clone();
+        let mut bottom_ctrls = Vec::with_capacity(CONFIG_BOTTOM_ROW_IDS.len());
+        for c in &mut ui.config.ctrls {
+            if !c.hwnd.is_null() && bottom_hwnds.contains(&c.hwnd) {
+                c.y = bottom_y;
+                bottom_ctrls.push(*c);
+            }
+        }
+        (expanded_ctrls, bottom_ctrls)
+    };
+    let move_bottom = || unsafe {
+        for c in &bottom_ctrls {
+            if !c.hwnd.is_null() && IsWindow(c.hwnd) != 0 {
+                SetWindowPos(
+                    c.hwnd,
+                    ptr::null_mut(),
+                    scale_px(c.x, dpi),
+                    scale_px(c.y, dpi),
+                    scale_px(c.w, dpi),
+                    scale_px(c.h, dpi),
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    };
+    let set_expanded_visible = |show: bool| unsafe {
+        let cmd = if show { SW_SHOW } else { SW_HIDE };
+        for &h in &expanded_ctrls {
+            if !h.is_null() && IsWindow(h) != 0 {
+                ShowWindow(h, cmd);
+            }
+        }
+    };
+    if expanded {
+        move_bottom();
+        set_expanded_visible(true);
+    } else {
+        set_expanded_visible(false);
+        move_bottom();
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as WINDOW_STYLE;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as WINDOW_EX_STYLE;
+        let client_h = if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED };
+        let (win_w, win_h) = window_size_for_client(style, ex_style, CONFIG_W, client_h, dpi);
+        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, win_w, win_h, SWP_NOMOVE | SWP_NOZORDER);
+    }
+}
+
 fn expand_button_state(expanded: bool, vi: bool) -> (&'static str, char) {
     if expanded {
         (if vi { "Thu nhỏ" } else { "Contract" }, icons::CHEVRON_UP)
@@ -1662,13 +1742,9 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     hooks::update_pref(&pref);
                     save_config(&pref);
                     let dpi = window_dpi(hwnd);
-                    let client_h = if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED };
                     let (expand_label, expand_icon) = expand_button_state(expanded, vi);
                     let expand_btn = unsafe {
-                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as WINDOW_STYLE;
-                        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as WINDOW_EX_STYLE;
-                        let (win_w, win_h) = window_size_for_client(style, ex_style, CONFIG_W, client_h, dpi);
-                        SetWindowPos(hwnd, ptr::null_mut(), 0, 0, win_w, win_h, SWP_NOMOVE | SWP_NOZORDER);
+                        apply_config_expand_layout(hwnd, expanded, dpi);
                         let btn = get_dlg_item(hwnd, IDC_EXPAND);
                         set_window_text(btn, expand_label);
                         btn
@@ -3531,5 +3607,124 @@ mod tests {
                 super::dialog_class_name(kind)
             );
         }
+    }
+
+    #[test]
+    fn config_expand_layout_repositions_bottom_row_and_toggles_expanded_controls() {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, WS_VISIBLE,
+        };
+        let _guard = test_ui_guard();
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                super::CONFIG_W,
+                super::CONFIG_H_EXPANDED,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+
+        let expanded_ctrl = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                WS_CHILD | WS_VISIBLE,
+                12,
+                128,
+                100,
+                20,
+                parent,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!expanded_ctrl.is_null());
+
+        let layouts = [
+            (super::IDC_HELP, 12, 96),
+            (super::IDC_ABOUT, 118, 96),
+            (super::IDC_DEFAULT, 224, 96),
+            (super::IDC_TOOLKIT_BTN, 330, 158),
+        ];
+        let mut ctrls = Vec::new();
+        for (id, x, w) in layouts {
+            let h = unsafe {
+                CreateWindowExW(
+                    0,
+                    to_wide("BUTTON").as_ptr(),
+                    ptr::null(),
+                    WS_CHILD | WS_VISIBLE,
+                    x,
+                    super::CONFIG_BOTTOM_ROW_Y_EXPANDED,
+                    w,
+                    28,
+                    parent,
+                    id as HMENU,
+                    instance(),
+                    ptr::null(),
+                )
+            };
+            assert!(!h.is_null());
+            ctrls.push(super::CtrlLayout {
+                hwnd: h,
+                x,
+                y: super::CONFIG_BOTTOM_ROW_Y_EXPANDED,
+                w,
+                h: 28,
+            });
+        }
+
+        let (prev_ctrls, prev_expanded) = {
+            let mut ui = ui_lock().lock().unwrap();
+            (
+                std::mem::replace(&mut ui.config.ctrls, ctrls.clone()),
+                std::mem::replace(&mut ui.config_expanded_ctrls, vec![expanded_ctrl]),
+            )
+        };
+
+        let child_y = |child| unsafe {
+            let mut rc = super::RECT::default();
+            GetWindowRect(child, &mut rc);
+            let mut pt = POINT { x: rc.left, y: rc.top };
+            MapWindowPoints(ptr::null_mut(), parent, &mut pt, 1);
+            pt.y
+        };
+
+        for (expanded, expected_y, expected_h) in [
+            (false, super::CONFIG_BOTTOM_ROW_Y_CONTRACTED, super::CONFIG_H_CONTRACTED),
+            (true, super::CONFIG_BOTTOM_ROW_Y_EXPANDED, super::CONFIG_H_EXPANDED),
+        ] {
+            unsafe { super::apply_config_expand_layout(parent, expanded, 96) };
+            let mut client = super::RECT::default();
+            unsafe { GetClientRect(parent, &mut client) };
+            assert_eq!(client.bottom - client.top, expected_h);
+            let style = unsafe { super::GetWindowLongPtrW(expanded_ctrl, super::GWL_STYLE) } as WINDOW_STYLE;
+            assert_eq!((style & WS_VISIBLE) != 0, expanded);
+            for c in &ctrls {
+                assert_eq!(child_y(c.hwnd), expected_y);
+            }
+            let stored_ys: Vec<i32> = ui_lock().lock().unwrap().config.ctrls.iter().map(|c| c.y).collect();
+            assert_eq!(stored_ys, vec![expected_y; ctrls.len()]);
+        }
+
+        {
+            let mut ui = ui_lock().lock().unwrap();
+            ui.config.ctrls = prev_ctrls;
+            ui.config_expanded_ctrls = prev_expanded;
+        }
+        unsafe { DestroyWindow(parent) };
     }
 }
