@@ -2521,7 +2521,10 @@ pub fn show_keymap_dialog() {
         }
         SendMessageW(cb_act, CB_SETCURSEL, 0, 0);
         cb.add_tr("STATIC", "Phím:", "Key:", SS_LEFT, 0, 22, 128, 36, 20, 0);
-        cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 62, 125, 48, 22, IDC_KM_KEY);
+        let km_key = cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 62, 125, 48, 22, IDC_KM_KEY);
+        if !km_key.is_null() {
+            SetWindowSubclass(km_key, Some(enter_to_command_subclass), ENTER_ADD_SUBCLASS_ID, IDC_KM_ADD);
+        }
         cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 128, 124, 96, 24, IDC_KM_ADD, icons::ADD);
         cb.add_with_icon_tr("BUTTON", "Thay đổi", "Change", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 240, 124, 96, 24, IDC_KM_CHANGE, icons::EDIT);
 
@@ -2780,7 +2783,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 mod tests {
     use super::{
         BS_AUTOCHECKBOX, DLGC_WANTMESSAGE, DialogKind, ENTER_ADD_SUBCLASS_ID, ES_AUTOHSCROLL,
-        HMENU, IDC_MC_ADD, IDC_MC_AUTOUP, IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_DEFAULT,
+        HMENU, IDC_KM_ADD, IDC_KM_KEY, IDC_MC_ADD, IDC_MC_AUTOUP, IDC_MC_KEY, IDC_MC_VAL, IDC_QK_ADD, IDC_QK_DEFAULT,
         IDC_QK_EDIT, IDC_QK_LIST, IDC_TK_CLIP, IDC_TK_DST, IDC_TK_IN_BROWSE, IDC_TK_IN_EDIT,
         IDC_TK_OUT_BROWSE, IDC_TK_OUT_EDIT, IDC_TK_SRC, KeyMapEntry, LPARAM, LRESULT, MSG,
         MacroTable, UserPref, VK_RETURN, VK_TAB, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_GETDLGCODE,
@@ -2939,6 +2942,7 @@ mod tests {
             (IDC_QK_EDIT, IDC_QK_ADD),
             (IDC_MC_KEY, IDC_MC_ADD),
             (IDC_MC_VAL, IDC_MC_ADD),
+            (IDC_KM_KEY, IDC_KM_ADD),
         ] {
             let edit = unsafe {
                 CreateWindowExW(
