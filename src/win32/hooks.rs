@@ -1326,11 +1326,8 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         // 2. Global shortcuts (Ctrl+Shift+F1..F6 / F9)
         if !swallow {
             if is_up {
-                if st.fn_swallow_up && (VK_F1..=VK_F6).contains(&vk) {
+                if st.fn_swallow_up && ((VK_F1..=VK_F6).contains(&vk) || vk == VK_F9) {
                     st.fn_swallow_up = false;
-                    swallow = true;
-                } else if ctrl && shift && vk == VK_F9 {
-                    post_msg = Some((st.hwnd_main, WM_APP_CONVERT_CLIPBOARD, 0));
                     swallow = true;
                 }
             } else if ctrl && shift {
@@ -1341,10 +1338,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
                     VK_F4 => Some((WM_APP_SET_CHARSET, CharsetId::Viqr as WPARAM)),
                     VK_F5 => Some((WM_APP_SHOW_CONFIG, 0)),
                     VK_F6 => Some((WM_APP_SHOW_TOOLKIT, 0)),
-                    VK_F9 => {
-                        swallow = true;
-                        None
-                    }
+                    VK_F9 => Some((WM_APP_CONVERT_CLIPBOARD, 0)),
                     _ => None,
                 };
                 if let Some((msg, wp)) = shortcut {
