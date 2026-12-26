@@ -38,8 +38,8 @@ pub mod tray;
 
 // Custom application window messages
 pub const WM_APP_TRAY: u32 = WM_USER + 1;
-pub const WM_APP_SHOW_CONFIG: u32 = 0x0466;
-pub const WM_APP_SHOW_TOOLKIT: u32 = 0x0467;
+pub const WM_APP_SHOW_TOOLKIT: u32 = 0x0466;
+pub const WM_APP_SHOW_CONFIG: u32 = 0x0467;
 pub const WM_APP_CONVERT_CLIPBOARD: u32 = 0x0468;
 pub const WM_APP_SET_CHARSET: u32 = 0x0469;
 pub const WM_APP_SWITCH_NOTIFY: u32 = 0x046B;
@@ -981,5 +981,11 @@ mod tests {
             main_window_title(true),
             concat!("NeoUnikey ", env!("CARGO_PKG_VERSION"), " (Admin)")
         );
+    }
+
+    #[test]
+    fn ipc_message_ids_match_unikeynt() {
+        assert_eq!(WM_APP_SHOW_TOOLKIT, 0x0466);
+        assert_eq!(WM_APP_SHOW_CONFIG, 0x0467);
     }
 }
