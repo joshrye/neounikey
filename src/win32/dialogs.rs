@@ -95,7 +95,10 @@ const IDC_UNI_CLIP: usize = 1070;
 const IDC_SPELL_CHECK: usize = 1117;
 const IDC_AUTO_RESTORE: usize = 1115;
 const IDC_NOTIFICATION: usize = 1118;
+const IDC_NOTIF_CONVERT: usize = 1122;
 const IDC_SOUND_SWITCH: usize = 1119;
+const IDC_SOUND_CONVERT: usize = 1123;
+const IDC_SOUND_STARTUP: usize = 1124;
 const IDC_MACRO_EN: usize = 1046;
 const IDC_ALWAYS_MACRO: usize = 1113;
 const IDC_MACRO_BTN: usize = 1055;
@@ -167,7 +170,7 @@ const ENTER_ADD_SUBCLASS_ID: usize = 0x4E55_4541; // "NUEA"
 
 // Logical (96-DPI) client dimensions for each dialog.
 const CONFIG_W: i32 = 500;
-const CONFIG_H_EXPANDED: i32 = 464;
+const CONFIG_H_EXPANDED: i32 = 554;
 const CONFIG_H_CONTRACTED: i32 = 130;
 const TOOLKIT_W: i32 = 468;
 const TOOLKIT_H: i32 = 326;
@@ -1368,39 +1371,46 @@ pub fn show_config_dialog() {
         cb.add_with_icon("BUTTON", expand_label, BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 384, 84, 104, 26, IDC_EXPAND, expand_icon);
 
         // Advanced options group
-        cb.add_tr("BUTTON", "Tùy chọn nâng cao", "Advanced options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 116, 0);
+        cb.add_tr("BUTTON", "Tùy chọn nâng cao", "Advanced options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 128, 476, 98, 0);
         cb.add_tr("BUTTON", "Cho phép đặt dấu tự do", "Allow typing with more freedom", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 150, 220, 20, IDC_FREE_MARKING);
         cb.add_tr("BUTTON", "Đặt dấu oà, uý (thay vì òa, úy)", "Use oa`, uy' (instead of o`a, u'y)", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 174, 220, 20, IDC_MODERN_STYLE);
         cb.add_tr("BUTTON", "Luôn sử dụng clipboard cho unicode", "Always use clipboard for unicode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 198, 220, 20, IDC_UNI_CLIP);
 
         cb.add_tr("BUTTON", "Bật kiểm tra chính tả", "Enable spell check", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 150, 222, 20, IDC_SPELL_CHECK);
         cb.add_tr("BUTTON", "Tự động khôi phục từ sai", "Auto restore keys for invalid words", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 174, 222, 20, IDC_AUTO_RESTORE);
-        cb.add_tr("BUTTON", "Thông báo khi bật/tắt tiếng Việt", "Show task notification", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 198, 222, 20, IDC_NOTIFICATION);
-        cb.add_tr("BUTTON", "Bật tiếng chuyển ngôn ngữ", "Beep on language switching", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 220, 222, 20, IDC_SOUND_SWITCH);
+
+        // Notification group
+        cb.add_tr("BUTTON", "Thông báo", "Notification", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 234, 476, 98, 0);
+        cb.add_tr("BUTTON", "Thông báo khi bật/tắt tiếng Việt", "Notify on E/V switch", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 256, 222, 20, IDC_NOTIFICATION);
+        cb.add_tr("BUTTON", "Thông báo khi chuyển mã", "Notify on encoding convert", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 280, 222, 20, IDC_NOTIF_CONVERT);
+        cb.add_tr("BUTTON", "Âm thanh khi khởi động thu nhỏ", "Sound on minimized startup", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 304, 222, 20, IDC_SOUND_STARTUP);
+
+        cb.add_tr("BUTTON", "Âm thanh khi bật/tắt tiếng Việt", "Sound on E/V switch", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 256, 222, 20, IDC_SOUND_SWITCH);
+        cb.add_tr("BUTTON", "Âm thanh khi chuyển mã", "Sound on encoding convert", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 256, 280, 222, 20, IDC_SOUND_CONVERT);
 
         // Macro group
-        cb.add_tr("BUTTON", "Tùy chọn gõ tắt", "Macro options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 250, 234, 100, 0);
-        cb.add_tr("BUTTON", "Cho phép gõ tắt", "Enable macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 272, 214, 20, IDC_MACRO_EN);
-        cb.add_tr("BUTTON", "Gõ tắt cả khi tắt tiếng Việt", "Allow macro even in off mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 294, 214, 20, IDC_ALWAYS_MACRO);
-        cb.add_with_icon_tr("BUTTON", "Bảng gõ tắt...", "Macro table...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 318, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
+        cb.add_tr("BUTTON", "Tùy chọn gõ tắt", "Macro options", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 340, 234, 100, 0);
+        cb.add_tr("BUTTON", "Cho phép gõ tắt", "Enable macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 362, 214, 20, IDC_MACRO_EN);
+        cb.add_tr("BUTTON", "Gõ tắt cả khi tắt tiếng Việt", "Allow macro even in off mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 22, 384, 214, 20, IDC_ALWAYS_MACRO);
+        cb.add_with_icon_tr("BUTTON", "Bảng gõ tắt...", "Macro table...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 408, 120, 23, IDC_MACRO_BTN, icons::QUICK_NOTE);
 
         // Autocomplete fix group
-        cb.add_tr("BUTTON", "Sửa lỗi tự điền", "Autocomplete fix", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 356, 234, 56, 0);
-        cb.add_with_icon_tr("BUTTON", "Cấu hình danh sách...", "Configure list...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 378, 180, 23, IDC_QUIRK_BTN, icons::SETTINGS);
+        cb.add_tr("BUTTON", "Sửa lỗi tự điền", "Autocomplete fix", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 446, 234, 56, 0);
+        cb.add_with_icon_tr("BUTTON", "Cấu hình danh sách...", "Configure list...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 468, 180, 23, IDC_QUIRK_BTN, icons::SETTINGS);
 
         // System group
-        cb.add_tr("BUTTON", "Hệ thống", "System settings", BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 162, 0);
-        cb.add_tr("BUTTON", "Bật hộp thoại khi khởi động", "Show this dialog box at startup", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
-        cb.add_tr("BUTTON", "Khởi động cùng Windows", "Autostart", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
-        cb.add_tr("BUTTON", "Chạy với quyền admin", "Run as admin", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
-        cb.add_tr("BUTTON", "Bật/Tắt theo từng ứng dụng", "Per-app On/Off Mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 338, 216, 20, IDC_PER_APP);
-        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 360, 216, 20, IDC_VIET_GUI);
+        cb.add_tr("BUTTON", "Hệ thống", "System settings", BS_GROUPBOX as WINDOW_STYLE, 0, 254, 340, 234, 162, 0);
+        cb.add_tr("BUTTON", "Bật hộp thoại khi khởi động", "Show this dialog box at startup", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 362, 216, 20, IDC_SHOW_DLG);
+        cb.add_tr("BUTTON", "Khởi động cùng Windows", "Autostart", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 384, 216, 20, IDC_AUTO_START);
+        cb.add_tr("BUTTON", "Chạy với quyền admin", "Run as admin", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 406, 216, 20, IDC_RUN_AS_ADMIN);
+        cb.add_tr("BUTTON", "Bật/Tắt theo từng ứng dụng", "Per-app On/Off Mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 428, 216, 20, IDC_PER_APP);
+        cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 450, 216, 20, IDC_VIET_GUI);
 
         // Bottom row
-        cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 424, 96, 28, IDC_HELP, icons::HELP);
-        cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 424, 96, 28, IDC_ABOUT, icons::INFO);
-        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 424, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 430, 134, 20, 0);
+        cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 514, 96, 28, IDC_HELP, icons::HELP);
+        cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 514, 96, 28, IDC_ABOUT, icons::INFO);
+        cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 514, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 520, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -1408,7 +1418,10 @@ pub fn show_config_dialog() {
         set_chk(hwnd, IDC_SPELL_CHECK, pref.spell_check_enabled);
         set_chk(hwnd, IDC_AUTO_RESTORE, pref.auto_non_vn_restore);
         set_chk(hwnd, IDC_NOTIFICATION, pref.notification);
+        set_chk(hwnd, IDC_NOTIF_CONVERT, pref.notification_on_convert);
         set_chk(hwnd, IDC_SOUND_SWITCH, pref.sound_on_switch);
+        set_chk(hwnd, IDC_SOUND_CONVERT, pref.sound_on_convert);
+        set_chk(hwnd, IDC_SOUND_STARTUP, pref.sound_on_startup);
         set_chk(hwnd, IDC_MACRO_EN, pref.macro_enabled);
         set_chk(hwnd, IDC_ALWAYS_MACRO, pref.always_macro);
         set_chk(hwnd, IDC_SHOW_DLG, pref.show_dlg);
@@ -1497,7 +1510,10 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
     pref.spell_check_enabled = unsafe { get_chk(hwnd, IDC_SPELL_CHECK) };
     pref.auto_non_vn_restore = unsafe { get_chk(hwnd, IDC_AUTO_RESTORE) };
     pref.notification = unsafe { get_chk(hwnd, IDC_NOTIFICATION) };
+    pref.notification_on_convert = unsafe { get_chk(hwnd, IDC_NOTIF_CONVERT) };
     pref.sound_on_switch = unsafe { get_chk(hwnd, IDC_SOUND_SWITCH) };
+    pref.sound_on_convert = unsafe { get_chk(hwnd, IDC_SOUND_CONVERT) };
+    pref.sound_on_startup = unsafe { get_chk(hwnd, IDC_SOUND_STARTUP) };
     pref.macro_enabled = unsafe { get_chk(hwnd, IDC_MACRO_EN) };
     pref.always_macro = unsafe { get_chk(hwnd, IDC_ALWAYS_MACRO) };
     pref.show_dlg = unsafe { get_chk(hwnd, IDC_SHOW_DLG) };
@@ -1726,7 +1742,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 IDC_SW_CTRL | IDC_SW_SHIFT | IDC_SW_ALT | IDC_SW_WIN
                 | IDC_FREE_MARKING | IDC_MODERN_STYLE
-                | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_SOUND_SWITCH
+                | IDC_UNI_CLIP | IDC_AUTO_RESTORE | IDC_NOTIFICATION | IDC_NOTIF_CONVERT
+                | IDC_SOUND_SWITCH | IDC_SOUND_CONVERT | IDC_SOUND_STARTUP
                 | IDC_ALWAYS_MACRO | IDC_SHOW_DLG | IDC_AUTO_START | IDC_PER_APP => {
                     unsafe { apply_config_from_hwnd(hwnd) };
                     return 0;

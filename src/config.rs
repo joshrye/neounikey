@@ -323,8 +323,11 @@ pub struct UserPref {
     pub spell_check_enabled: bool,
     pub auto_non_vn_restore: bool,
     pub notification: bool,
+    pub notification_on_convert: bool,
     pub auto_upcase_macro: bool,
     pub sound_on_switch: bool,
+    pub sound_on_convert: bool,
+    pub sound_on_startup: bool,
     pub per_app_mode: bool,
     pub auto_start: bool,
     pub run_as_admin: bool,
@@ -352,8 +355,11 @@ impl Default for UserPref {
             spell_check_enabled: true,
             auto_non_vn_restore: true,
             notification: false,
+            notification_on_convert: false,
             auto_upcase_macro: true,
             sound_on_switch: true,
+            sound_on_convert: true,
+            sound_on_startup: true,
             per_app_mode: false,
             auto_start: false,
             run_as_admin: true,
@@ -397,8 +403,11 @@ impl UserPref {
              SpellCheckEnabled={}\r\n\
              AutoNonVnRestore={}\r\n\
              Notification={}\r\n\
+             NotificationOnConvert={}\r\n\
              AutoUpcaseMacro={}\r\n\
              SoundOnSwitch={}\r\n\
+             SoundOnConvert={}\r\n\
+             SoundOnStartup={}\r\n\
              PerAppMode={}\r\n\
              RunAsAdmin={}\r\n\
              AutoStart={}\r\n\
@@ -421,8 +430,11 @@ impl UserPref {
             b(self.spell_check_enabled),
             b(self.auto_non_vn_restore),
             b(self.notification),
+            b(self.notification_on_convert),
             b(self.auto_upcase_macro),
             b(self.sound_on_switch),
+            b(self.sound_on_convert),
+            b(self.sound_on_startup),
             b(self.per_app_mode),
             b(self.run_as_admin),
             b(self.auto_start),
@@ -538,6 +550,11 @@ impl UserPref {
                         pref.notification = v;
                     }
                 }
+                "notificationonconvert" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.notification_on_convert = v;
+                    }
+                }
                 "autoupcasemacro" => {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.auto_upcase_macro = v;
@@ -546,6 +563,16 @@ impl UserPref {
                 "soundonswitch" => {
                     if let Some(v) = parse_ini_bool(val) {
                         pref.sound_on_switch = v;
+                    }
+                }
+                "soundonconvert" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.sound_on_convert = v;
+                    }
+                }
+                "soundonstartup" => {
+                    if let Some(v) = parse_ini_bool(val) {
+                        pref.sound_on_startup = v;
                     }
                 }
                 "perappmode" => {

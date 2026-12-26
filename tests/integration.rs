@@ -633,8 +633,11 @@ fn config_ini_roundtrip_and_parsing() {
         spell_check_enabled: false,
         auto_non_vn_restore: false,
         notification: true,
+        notification_on_convert: true,
         auto_upcase_macro: false,
         sound_on_switch: false,
+        sound_on_convert: false,
+        sound_on_startup: false,
         per_app_mode: true,
         auto_start: true,
         run_as_admin: false,
@@ -675,7 +678,10 @@ fn config_ini_roundtrip_and_parsing() {
                modernstyle = yes\n\
                perappmode = ON\n\
                notification = true\n\
+               notificationonconvert = yes\n\
                soundonswitch = off\n\
+               soundonconvert = 0\n\
+               soundonstartup = false\n\
                switchhotkey = 0x2008\n\
                codetable = 9999\n\
                inputmethod = -1\n\
@@ -689,7 +695,10 @@ fn config_ini_roundtrip_and_parsing() {
     assert!(parsed.modern_style);
     assert!(parsed.per_app_mode);
     assert!(parsed.notification);
+    assert!(parsed.notification_on_convert);
     assert!(!parsed.sound_on_switch);
+    assert!(!parsed.sound_on_convert);
+    assert!(!parsed.sound_on_startup);
     assert_eq!(
         parsed.switch_hotkey,
         SwitchHotkey {

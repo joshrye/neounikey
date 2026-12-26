@@ -100,14 +100,14 @@ mod app {
             .unwrap_or(CharsetId::Unicode);
         let res = convert_clipboard(hwnd, in_cs, out_cs, ConvertOptions::default());
         if res.is_ok() {
-            if pref.notification {
+            if pref.notification_on_convert {
                 let msg = if pref.viet_gui {
                     "Đã chuyển mã văn bản trong clipboard"
                 } else {
                     "Text in clipboard converted"
                 };
-                tray::show_balloon(hwnd, "NeoUnikey", msg, !pref.sound_on_switch);
-            } else {
+                tray::show_balloon(hwnd, "NeoUnikey", msg, !pref.sound_on_convert);
+            } else if pref.sound_on_convert {
                 unsafe { MessageBeep(0) };
             }
         }
@@ -402,7 +402,7 @@ mod app {
 
         if pref.show_dlg {
             unsafe { PostMessageW(hwnd, WM_APP_SHOW_CONFIG, 0, 0) };
-        } else {
+        } else if pref.sound_on_startup {
             unsafe { MessageBeep(u32::MAX) };
         }
 
