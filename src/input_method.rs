@@ -36,11 +36,11 @@ impl InputMethodId {
 /// Ordered input methods shown in the UI combo box.
 pub const INPUT_METHODS: &[(InputMethodId, &str)] = &[
     (InputMethodId::Telex, "Telex"),
+    (InputMethodId::SimpleTelex, "Simple Telex"),
     (InputMethodId::Vni, "VNI"),
     (InputMethodId::Viqr, "VIQR"),
     (InputMethodId::MicrosoftVi, "Microsoft"),
     (InputMethodId::UserDefined, "User defined"),
-    (InputMethodId::SimpleTelex, "Simple Telex"),
 ];
 
 /// Event kinds produced by `InputProcessor::classify_key` (0..=19).

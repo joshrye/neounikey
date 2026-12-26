@@ -2979,10 +2979,14 @@ mod tests {
         unsafe {
             refresh_input_method_combo(cb, false, true);
             assert_eq!(SendMessageW(cb, CB_GETCOUNT, 0, 0) as usize, INPUT_METHODS.len());
+            assert_eq!(read_item(cb, 0), "Telex");
+            assert_eq!(read_item(cb, 1), "Simple Telex");
             SendMessageW(cb, CB_SETCURSEL, user_idx, 0);
 
             refresh_input_method_combo(cb, true, true);
             assert_eq!(SendMessageW(cb, CB_GETCURSEL, 0, 0) as usize, user_idx);
+            assert_eq!(read_item(cb, 0), "Telex");
+            assert_eq!(read_item(cb, 1), "Telex giản lược");
             assert_eq!(read_item(cb, user_idx), "Tự định nghĩa");
 
             refresh_input_method_combo(cb, false, true);
