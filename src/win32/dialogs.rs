@@ -267,7 +267,6 @@ struct UiState {
     quirk: DialogCtx,
     keymap: DialogCtx,
     about: DialogCtx,
-    pref: UserPref,
     tk_swap_to_composite: bool,
     hotkey_key_vk: u32,
     macro_edit: MacroTable,
@@ -290,7 +289,6 @@ fn ui_lock() -> &'static Mutex<UiState> {
             quirk: DialogCtx::default(),
             keymap: DialogCtx::default(),
             about: DialogCtx::default(),
-            pref: UserPref::default(),
             tk_swap_to_composite: false,
             hotkey_key_vk: 0,
             macro_edit: MacroTable::new(),
@@ -410,10 +408,6 @@ fn dialog_size(kind: DialogKind, expanded: bool) -> (i32, i32) {
     }
 }
 
-fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
-    dialog_size(kind, ui.pref.dialog_expanded)
-}
-
 fn scale_px(px: i32, dpi: u32) -> i32 {
     let dpi = if dpi == 0 { 96 } else { dpi } as i64;
     let v = px as i64;
@@ -454,16 +448,10 @@ fn window_size_for_client(
     }
 }
 
-pub fn init_dialogs(hwnd_main_parent: HWND, pref: &UserPref) {
+pub fn init_dialogs(hwnd_main_parent: HWND) {
     register_dialog_classes();
     let mut ui = ui_lock().lock().unwrap();
     ui.hwnd_main_parent = hwnd_main_parent;
-    ui.pref = pref.clone();
-}
-
-pub fn sync_pref(pref: &UserPref) {
-    let mut ui = ui_lock().lock().unwrap();
-    ui.pref = pref.clone();
 }
 
 pub fn is_any_dialog_message(msg: &mut MSG) -> bool {
@@ -875,17 +863,16 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
         return;
     }
     let new_font = create_ui_font(-scale_px(UI_FONT_HEIGHT_96, new_dpi), false);
-    let (client_w, client_h, old_font, ctrls, btn_icons, old_lists) = {
+    let expanded = hooks::get_pref_snapshot().dialog_expanded;
+    let (client_w, client_h) = dialog_size(kind, expanded);
+    let (old_font, ctrls, btn_icons, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
-        let (cw, ch) = dialog_client_size(&ui, kind);
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         ctx.dpi = new_dpi;
         ctx.font = new_font;
         (
-            cw,
-            ch,
             prev_font,
             ctx.ctrls.clone(),
             ctx.btn_icons.clone(),
@@ -1296,17 +1283,10 @@ fn refresh_dialog_language(hwnd: HWND, kind: DialogKind, vi: bool) {
     if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
         return;
     }
-    let (localized_ctrls, expanded) = {
+    let expanded = hooks::get_pref_snapshot().dialog_expanded;
+    let localized_ctrls = {
         let ui = ui_lock().lock().unwrap();
-        let ctx = match kind {
-            DialogKind::Config => &ui.config,
-            DialogKind::Toolkit => &ui.toolkit,
-            DialogKind::Macro => &ui.macro_dlg,
-            DialogKind::Quirk => &ui.quirk,
-            DialogKind::KeyMap => &ui.keymap,
-            DialogKind::About => &ui.about,
-        };
-        (ctx.localized_ctrls.clone(), ui.pref.dialog_expanded)
+        dialog_ctx(&ui, kind).localized_ctrls.clone()
     };
     if let Some(title) = dialog_title(kind, vi) {
         set_window_text(hwnd, title);
@@ -1622,8 +1602,6 @@ unsafe fn apply_config_from_hwnd(hwnd: HWND) {
 
     hooks::update_pref(&pref);
     save_config(&pref);
-    let mut ui = ui_lock().lock().unwrap();
-    ui.pref = pref;
 }
 
 fn prompt_admin_restart(hwnd: HWND, vi: bool) -> bool {
@@ -1676,13 +1654,10 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     return 0;
                 }
                 IDC_EXPAND => {
-                    let (expanded, vi) = {
-                        let mut ui = ui_lock().lock().unwrap();
-                        ui.pref.dialog_expanded = !ui.pref.dialog_expanded;
-                        (ui.pref.dialog_expanded, ui.pref.viet_gui)
-                    };
                     let mut pref = hooks::get_pref_snapshot();
-                    pref.dialog_expanded = expanded;
+                    pref.dialog_expanded = !pref.dialog_expanded;
+                    let expanded = pref.dialog_expanded;
+                    let vi = pref.viet_gui;
                     hooks::update_pref(&pref);
                     save_config(&pref);
                     let dpi = window_dpi(hwnd);
@@ -1779,7 +1754,6 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     let def_vi = def.viet_gui;
                     hooks::update_pref(&def);
                     save_config(&def);
-                    ui_lock().lock().unwrap().pref = def.clone();
                     reset_toolkit_dialog(&def);
                     reset_quirk_editor(&def.quirk_processes);
                     reset_macro_editor(def.auto_upcase_macro);
@@ -2030,7 +2004,6 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     pref.out_conv_charset = d as i32;
                     pref.clipboard_convert = unsafe { get_chk(hwnd, IDC_TK_CLIP) };
                     hooks::update_pref(&pref);
-                    sync_pref(&pref);
                     save_config(&pref);
 
                     let err_cap = if vi { "Lỗi" } else { "Error" };
@@ -2245,7 +2218,6 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     pref.auto_upcase_macro = auto_up;
                     hooks::update_pref(&pref);
                     hooks::reload_macros(&p);
-                    sync_pref(&pref);
                     save_config(&pref);
                     unsafe { DestroyWindow(hwnd) };
                     return 0;
@@ -2509,7 +2481,6 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     let mut pref = hooks::get_pref_snapshot();
                     pref.quirk_processes = entries;
                     hooks::update_pref(&pref);
-                    sync_pref(&pref);
                     save_config(&pref);
                     unsafe { DestroyWindow(hwnd) };
                     return 0;

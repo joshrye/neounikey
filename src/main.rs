@@ -117,7 +117,6 @@ mod app {
         let mut pref = hooks::get_pref_snapshot();
         pref.code_table = cs_id;
         hooks::update_pref(&pref);
-        dialogs::sync_pref(&pref);
         save_config(&pref);
         let hwnd = main_state().lock().unwrap().hwnd;
         if pref.notification {
@@ -144,7 +143,6 @@ mod app {
         let mut pref = hooks::get_pref_snapshot();
         pref.input_method = im as i32;
         hooks::update_pref(&pref);
-        dialogs::sync_pref(&pref);
         save_config(&pref);
     }
 
@@ -231,14 +229,12 @@ mod app {
                         let mut pref = hooks::get_pref_snapshot();
                         pref.macro_enabled = !pref.macro_enabled;
                         hooks::update_pref(&pref);
-                        dialogs::sync_pref(&pref);
                         save_config(&pref);
                     }
                     tray::IDM_TOGGLE_SPELL => {
                         let mut pref = hooks::get_pref_snapshot();
                         pref.spell_check_enabled = !pref.spell_check_enabled;
                         hooks::update_pref(&pref);
-                        dialogs::sync_pref(&pref);
                         save_config(&pref);
                     }
                     tray::IDM_IM_TELEX => set_input_method_quick(InputMethodId::Telex),
@@ -395,8 +391,8 @@ mod app {
             ms.icon_eng = tray::create_mode_icon(false);
         }
 
-        dialogs::init_dialogs(hwnd, &pref);
         hooks::init_engine(hwnd, &pref);
+        dialogs::init_dialogs(hwnd);
         let hook_thread = hooks::start_hooks();
         refresh_tray(pref.vietnamese);
 
