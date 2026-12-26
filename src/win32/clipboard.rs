@@ -6,11 +6,11 @@ use windows_sys::Win32::System::DataExchange::{
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
-    GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalReAlloc, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::{CF_TEXT, CF_UNICODETEXT};
 
-use crate::charsets::{CharsetId, ConvertOptions, convert_bytes};
+use crate::charsets::{CharsetId, ConvertOptions, convert_bytes, convert_to_utf16_and_ansi_le};
 use crate::rtf::convert_rtf;
 use crate::win32::to_wide;
 
@@ -38,7 +38,7 @@ fn alloc_clipboard_buf(
     fill: impl FnOnce(&mut [u8]),
 ) -> Option<OwnedHGlobal> {
     let total = payload_len.checked_add(nul_bytes)?;
-    let h = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total) };
+    let h = unsafe { GlobalAlloc(GMEM_MOVEABLE, total) };
     if h.is_null() {
         return None;
     }
@@ -54,6 +54,24 @@ fn alloc_clipboard_buf(
     buf[payload_len..].fill(0);
     unsafe { GlobalUnlock(h.0) };
     Some(h)
+}
+
+fn alloc_raw_hglobal(total: usize) -> Option<OwnedHGlobal> {
+    let h = unsafe { GlobalAlloc(GMEM_MOVEABLE, total) };
+    if h.is_null() {
+        None
+    } else {
+        Some(OwnedHGlobal(h))
+    }
+}
+
+fn shrink_hglobal(h: &mut OwnedHGlobal, new_size: usize) {
+    // SAFETY: `h.0` is an unlocked `GMEM_MOVEABLE` handle owned by `h`. If `GlobalReAlloc`
+    // succeeds it transfers ownership to the returned handle; if it fails `h.0` stays valid.
+    let resized = unsafe { GlobalReAlloc(h.0, new_size, GMEM_MOVEABLE) };
+    if !resized.is_null() {
+        h.0 = resized;
+    }
 }
 
 fn set_clipboard_handle(format: u32, h: OwnedHGlobal) -> bool {
@@ -80,6 +98,90 @@ fn alloc_unicode_and_ansi(utf16: &[u16]) -> Option<(OwnedHGlobal, OwnedHGlobal)>
         }
     })?;
     Some((h_uni, h_ansi))
+}
+
+fn alloc_unicode_and_ansi_le(utf16_le: &[u8]) -> Option<(OwnedHGlobal, OwnedHGlobal)> {
+    let (pairs, _) = utf16_le.as_chunks::<2>();
+    let uni_len = pairs.len().checked_mul(2)?;
+    let h_uni = alloc_clipboard_buf(uni_len, 2, |dst| {
+        dst.copy_from_slice(&utf16_le[..uni_len]);
+    })?;
+    let h_ansi = alloc_clipboard_buf(pairs.len(), 1, |dst| {
+        for (b, &pair) in dst.iter_mut().zip(pairs) {
+            let w = u16::from_le_bytes(pair);
+            *b = if w > 0xFF { b'?' } else { w as u8 };
+        }
+    })?;
+    Some((h_uni, h_ansi))
+}
+
+enum DirectConvertError {
+    BufferTooSmall,
+    OutOfMemory,
+}
+
+fn convert_direct_unicode_and_ansi(
+    in_cs: CharsetId,
+    src: &[u8],
+    opts: ConvertOptions,
+) -> Result<(OwnedHGlobal, OwnedHGlobal), DirectConvertError> {
+    let max_units = if matches!(in_cs, CharsetId::Unicode | CharsetId::UnicodeComp) {
+        src.len() / 2
+    } else {
+        src.len()
+    };
+    let uni_payload_cap = max_units
+        .checked_mul(2)
+        .ok_or(DirectConvertError::OutOfMemory)?;
+    let uni_total_cap = uni_payload_cap
+        .checked_add(2)
+        .ok_or(DirectConvertError::OutOfMemory)?;
+    let ansi_total_cap = max_units
+        .checked_add(1)
+        .ok_or(DirectConvertError::OutOfMemory)?;
+
+    let mut h_uni = alloc_raw_hglobal(uni_total_cap).ok_or(DirectConvertError::OutOfMemory)?;
+    let mut h_ansi = alloc_raw_hglobal(ansi_total_cap).ok_or(DirectConvertError::OutOfMemory)?;
+    let written = {
+        let p_uni = unsafe { GlobalLock(h_uni.0) }.cast::<u8>();
+        if p_uni.is_null() {
+            return Err(DirectConvertError::OutOfMemory);
+        }
+        struct UnlockGuard(HANDLE);
+        impl Drop for UnlockGuard {
+            fn drop(&mut self) {
+                unsafe { GlobalUnlock(self.0) };
+            }
+        }
+        let _u1 = UnlockGuard(h_uni.0);
+        let p_ansi = unsafe { GlobalLock(h_ansi.0) }.cast::<u8>();
+        if p_ansi.is_null() {
+            return Err(DirectConvertError::OutOfMemory);
+        }
+        let _u2 = UnlockGuard(h_ansi.0);
+        // SAFETY: Both handles were allocated for `uni_total_cap` / `ansi_total_cap` bytes and
+        // remain locked for the duration of this block.
+        let uni_buf = unsafe { std::slice::from_raw_parts_mut(p_uni, uni_total_cap) };
+        let ansi_buf = unsafe { std::slice::from_raw_parts_mut(p_ansi, ansi_total_cap) };
+        let units = convert_to_utf16_and_ansi_le(
+            in_cs,
+            src,
+            opts,
+            &mut uni_buf[..uni_payload_cap],
+            &mut ansi_buf[..max_units],
+        )
+        .ok_or(DirectConvertError::BufferTooSmall)?;
+        let uni_used = units * 2;
+        uni_buf[uni_used..uni_used + 2].fill(0);
+        ansi_buf[units] = 0;
+        units
+    };
+
+    if written < max_units {
+        shrink_hglobal(&mut h_uni, written * 2 + 2);
+        shrink_hglobal(&mut h_ansi, written + 1);
+    }
+    Ok((h_uni, h_ansi))
 }
 
 /// Puts both `CF_UNICODETEXT` and fallback `CF_TEXT` onto the clipboard.
@@ -154,35 +256,15 @@ pub fn convert_clipboard(
         && rtf_fmt != 0
         && unsafe { IsClipboardFormatAvailable(rtf_fmt) } != 0;
 
-    // Read RTF if present
+    // Read and convert RTF directly from the locked clipboard handle (no input copy).
     let converted_rtf = if has_rtf {
-        read_hglobal_nul_bytes(unsafe { GetClipboardData(rtf_fmt) })
-            .map(|bytes| convert_rtf(in_cs, out_cs, &bytes, opts))
+        with_locked_nul_bytes(unsafe { GetClipboardData(rtf_fmt) }, |bytes| {
+            convert_rtf(in_cs, out_cs, bytes, opts)
+        })
     } else {
         None
     };
 
-    // Read plain text (prefer CF_UNICODETEXT for Unicode inputs, else CF_TEXT)
-    let prefer_uni = matches!(in_cs, CharsetId::Unicode | CharsetId::UnicodeComp);
-    let plain =
-        if prefer_uni && unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
-            read_hglobal_nul_u16_as_le(unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) })
-                .map(|b| (b, in_cs))
-        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_TEXT)) } != 0 {
-            read_hglobal_nul_bytes(unsafe { GetClipboardData(u32::from(CF_TEXT)) })
-                .map(|b| (b, in_cs))
-        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
-            read_hglobal_nul_u16_as_le(unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) })
-                .map(|b| (b, CharsetId::Unicode))
-        } else {
-            None
-        };
-
-    let Some((src_bytes, eff_in)) = plain else {
-        return Err(ClipboardError::ReadFailed);
-    };
-
-    let conv_plain = convert_bytes(eff_in, out_cs, &src_bytes, opts);
     enum PlainHandles {
         Unicode {
             uni: OwnedHGlobal,
@@ -190,24 +272,55 @@ pub fn convert_clipboard(
         },
         Ansi(OwnedHGlobal),
     }
-    let plain_handles = if matches!(out_cs, CharsetId::Unicode | CharsetId::UnicodeComp) {
-        let utf16: Vec<u16> = conv_plain
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        let Some((uni, ansi)) = alloc_unicode_and_ansi(&utf16) else {
-            return Err(ClipboardError::OutOfMemory);
+
+    let convert_plain = |src_bytes: &[u8], eff_in: CharsetId| -> Option<PlainHandles> {
+        if out_cs == CharsetId::Unicode {
+            match convert_direct_unicode_and_ansi(eff_in, src_bytes, opts) {
+                Ok((uni, ansi)) => return Some(PlainHandles::Unicode { uni, ansi }),
+                Err(DirectConvertError::OutOfMemory) => return None,
+                Err(DirectConvertError::BufferTooSmall) => {}
+            }
+            let conv_plain = convert_bytes(eff_in, out_cs, src_bytes, opts);
+            let (uni, ansi) = alloc_unicode_and_ansi_le(&conv_plain)?;
+            Some(PlainHandles::Unicode { uni, ansi })
+        } else if out_cs == CharsetId::UnicodeComp {
+            let conv_plain = convert_bytes(eff_in, out_cs, src_bytes, opts);
+            let (uni, ansi) = alloc_unicode_and_ansi_le(&conv_plain)?;
+            Some(PlainHandles::Unicode { uni, ansi })
+        } else {
+            let conv_plain = convert_bytes(eff_in, out_cs, src_bytes, opts);
+            let h = alloc_clipboard_buf(conv_plain.len(), 1, |dst| {
+                dst.copy_from_slice(&conv_plain);
+            })?;
+            Some(PlainHandles::Ansi(h))
+        }
+    };
+
+    // Read and convert plain text directly from the locked clipboard handle (prefer
+    // CF_UNICODETEXT for Unicode inputs, else CF_TEXT).
+    let prefer_uni = matches!(in_cs, CharsetId::Unicode | CharsetId::UnicodeComp);
+    let plain_result =
+        if prefer_uni && unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
+            with_locked_nul_u16_bytes(unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) }, |b| {
+                convert_plain(b, in_cs)
+            })
+        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_TEXT)) } != 0 {
+            with_locked_nul_bytes(unsafe { GetClipboardData(u32::from(CF_TEXT)) }, |b| {
+                convert_plain(b, in_cs)
+            })
+        } else if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } != 0 {
+            with_locked_nul_u16_bytes(unsafe { GetClipboardData(u32::from(CF_UNICODETEXT)) }, |b| {
+                convert_plain(b, CharsetId::Unicode)
+            })
+        } else {
+            None
         };
-        PlainHandles::Unicode { uni, ansi }
-    } else {
-        let Some(h) = alloc_clipboard_buf(conv_plain.len(), 1, |dst| {
-            dst.copy_from_slice(&conv_plain);
-        }) else {
-            return Err(ClipboardError::OutOfMemory);
-        };
-        PlainHandles::Ansi(h)
+
+    let Some(plain_res) = plain_result else {
+        return Err(ClipboardError::ReadFailed);
+    };
+    let Some(plain_handles) = plain_res else {
+        return Err(ClipboardError::OutOfMemory);
     };
     // RTF is best-effort: drop it on allocation failure so plain-text conversion still succeeds.
     let rtf_handle = converted_rtf.and_then(|rtf_out| {
@@ -261,23 +374,29 @@ fn with_locked_bytes<R>(h: HANDLE, min_len: usize, f: impl FnOnce(&[u8]) -> R) -
     Some(f(slice))
 }
 
-fn read_hglobal_nul_bytes(h: HANDLE) -> Option<Vec<u8>> {
+fn with_locked_nul_bytes<R>(h: HANDLE, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     with_locked_bytes(h, 1, |slice| {
         let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        slice[..end].to_vec()
+        f(&slice[..end])
     })
 }
 
-fn read_hglobal_nul_u16_as_le(h: HANDLE) -> Option<Vec<u8>> {
+fn with_locked_nul_u16_bytes<R>(h: HANDLE, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     with_locked_bytes(h, 2, |slice| {
         let (pairs, _) = slice.as_chunks::<2>();
         let end = pairs.iter().position(|&w| w == [0, 0]).unwrap_or(pairs.len());
-        let mut out = Vec::with_capacity(end * 2);
-        for &pair in &pairs[..end] {
-            out.extend_from_slice(&pair);
-        }
-        out
+        f(&slice[..end * 2])
     })
+}
+
+#[cfg(test)]
+fn read_hglobal_nul_bytes(h: HANDLE) -> Option<Vec<u8>> {
+    with_locked_nul_bytes(h, |s| s.to_vec())
+}
+
+#[cfg(test)]
+fn read_hglobal_nul_u16_as_le(h: HANDLE) -> Option<Vec<u8>> {
+    with_locked_nul_u16_bytes(h, |s| s.to_vec())
 }
 
 #[cfg(test)]
@@ -314,6 +433,58 @@ mod tests {
         assert_eq!(read_hglobal_nul_u16_as_le(std::ptr::null_mut()), None);
         // Overflow check in payload_len + nul_bytes.
         assert!(alloc_clipboard_buf(usize::MAX, 1, |_| {}).is_none());
+    }
+
+    #[test]
+    fn direct_unicode_and_ansi_matches_convert_bytes_and_shrinks() {
+        let samples: &[(CharsetId, &[u8])] = &[
+            (CharsetId::Tcvn3, b""),
+            (CharsetId::Tcvn3, b"Xin ch\xb5o Vi\xd6t Nam! C\xb8m \xacn b\xb9n."),
+            (CharsetId::Utf8, "Tiếng Việt 😀 ăâđêôơư".as_bytes()),
+            (CharsetId::VniWin, b"Vie\xe4t Nam - o\xe2ng \xf1i"),
+        ];
+        for &(in_cs, src) in samples {
+            for opts in [
+                ConvertOptions::default(),
+                ConvertOptions {
+                    to_upper: true,
+                    ..ConvertOptions::default()
+                },
+                ConvertOptions {
+                    remove_tone: true,
+                    ..ConvertOptions::default()
+                },
+            ] {
+                let expected_le = convert_bytes(in_cs, CharsetId::Unicode, src, opts);
+                let (h_uni, h_ansi) = match convert_direct_unicode_and_ansi(in_cs, src, opts) {
+                    Ok(pair) => pair,
+                    Err(_) => panic!("direct convert failed for in_cs={in_cs:?} opts={opts:?}"),
+                };
+                let got_le = read_hglobal_nul_u16_as_le(h_uni.0).expect("read uni");
+                assert_eq!(got_le, expected_le, "in_cs={in_cs:?} opts={opts:?}");
+                let expected_ansi: Vec<u8> = expected_le
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&p| {
+                        let w = u16::from_le_bytes(p);
+                        if w > 0xFF { b'?' } else { w as u8 }
+                    })
+                    .collect();
+                let got_ansi = read_hglobal_nul_bytes(h_ansi.0).expect("read ansi");
+                assert_eq!(got_ansi, expected_ansi);
+            }
+        }
+        // Fallback helper matches direct output as well.
+        let utf16_le = convert_bytes(
+            CharsetId::Utf8,
+            CharsetId::Unicode,
+            "Tiếng Việt 😀".as_bytes(),
+            ConvertOptions::default(),
+        );
+        let (h_uni, h_ansi) = alloc_unicode_and_ansi_le(&utf16_le).expect("alloc le");
+        assert_eq!(read_hglobal_nul_u16_as_le(h_uni.0), Some(utf16_le));
+        assert!(read_hglobal_nul_bytes(h_ansi.0).is_some());
     }
 
     #[test]

@@ -1346,6 +1346,44 @@ fn hex_val(b: u8) -> u32 {
     }
 }
 
+fn estimate_output_capacity(
+    in_charset: CharsetId,
+    out_charset: CharsetId,
+    input_len: usize,
+) -> usize {
+    let in_utf16 = matches!(in_charset, CharsetId::Unicode | CharsetId::UnicodeComp);
+    let out_utf16 = matches!(out_charset, CharsetId::Unicode | CharsetId::UnicodeComp);
+    let out_single_byte = matches!(
+        out_charset,
+        CharsetId::Tcvn3
+            | CharsetId::Viscii
+            | CharsetId::Vps
+            | CharsetId::BkHcm1
+            | CharsetId::VietwareF
+            | CharsetId::WinCp1258
+    );
+    if !in_utf16 && out_utf16 {
+        input_len.saturating_mul(2)
+    } else if in_utf16 && out_single_byte {
+        input_len / 2 + 16
+    } else {
+        input_len
+    }
+}
+
+#[inline]
+fn apply_convert_transforms(mut ch: u32, opts: ConvertOptions) -> u32 {
+    if opts.to_upper {
+        ch = internal_to_upper(ch);
+    } else if opts.to_lower {
+        ch = internal_to_lower(ch);
+    }
+    if opts.remove_tone {
+        ch = internal_strip_tone(ch);
+    }
+    ch
+}
+
 /// Converts a byte slice from `in_charset` to `out_charset` using `opts`.
 pub fn convert_bytes(
     in_charset: CharsetId,
@@ -1355,23 +1393,63 @@ pub fn convert_bytes(
 ) -> Vec<u8> {
     let mut dec = CharsetDecoder::new(in_charset, opts);
     let mut enc = CharsetEncoder::new(out_charset, opts);
-    let mut out = Vec::with_capacity(input.len());
+    let mut out = Vec::with_capacity(estimate_output_capacity(in_charset, out_charset, input.len()));
     let mut pos = 0;
-    while let Some(mut ch) = dec.next_char(input, &mut pos) {
+    while let Some(ch) = dec.next_char(input, &mut pos) {
         if ch == u32::MAX {
             continue;
         }
-        if opts.to_upper {
-            ch = internal_to_upper(ch);
-        } else if opts.to_lower {
-            ch = internal_to_lower(ch);
-        }
-        if opts.remove_tone {
-            ch = internal_strip_tone(ch);
-        }
-        enc.write_char(ch, &mut out);
+        enc.write_char(apply_convert_transforms(ch, opts), &mut out);
     }
     out
+}
+
+/// Decodes `input` to precomposed UTF-16LE (`uni_dst`) and lossy ANSI fallback (`ansi_dst`)
+/// in a single pass. Returns `Some(utf16_units_written)` on success, or `None` if either
+/// destination buffer is too small.
+pub fn convert_to_utf16_and_ansi_le(
+    in_charset: CharsetId,
+    input: &[u8],
+    opts: ConvertOptions,
+    uni_dst: &mut [u8],
+    ansi_dst: &mut [u8],
+) -> Option<usize> {
+    let mut dec = CharsetDecoder::new(in_charset, opts);
+    let mut pos = 0;
+    let mut units = 0usize;
+    while let Some(ch) = dec.next_char(input, &mut pos) {
+        if ch == u32::MAX {
+            continue;
+        }
+        let u = internal_to_unicode(apply_convert_transforms(ch, opts));
+        if u >= 0x10000
+            && let Some(c) = char::from_u32(u)
+        {
+            let mut buf = [0u16; 2];
+            let encoded = c.encode_utf16(&mut buf);
+            let next_units = units.checked_add(encoded.len())?;
+            if next_units.checked_mul(2)? > uni_dst.len() || next_units > ansi_dst.len() {
+                return None;
+            }
+            for &w in &*encoded {
+                let off = units * 2;
+                uni_dst[off..off + 2].copy_from_slice(&w.to_le_bytes());
+                ansi_dst[units] = if w > 0xFF { b'?' } else { w as u8 };
+                units += 1;
+            }
+        } else {
+            let next_units = units.checked_add(1)?;
+            if next_units.checked_mul(2)? > uni_dst.len() || next_units > ansi_dst.len() {
+                return None;
+            }
+            let w = u as u16;
+            let off = units * 2;
+            uni_dst[off..off + 2].copy_from_slice(&w.to_le_bytes());
+            ansi_dst[units] = if w > 0xFF { b'?' } else { w as u8 };
+            units = next_units;
+        }
+    }
+    Some(units)
 }
 
 /// Encodes a slice of internal `u32` codes into `out_charset`.
