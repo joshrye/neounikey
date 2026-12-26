@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hướng dẫn sử dụng NeoUnikey</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    body {
+      box-sizing: border-box;
+      font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+      color: #454545;
+      background-color: #fff;
+      font-size: 16px;
+      line-height: 1.5;
+      max-width: 800px;
+      margin: 2em auto;
+      padding: 0 1em;
+      overflow-wrap: break-word;
+    }
+    h1, h2, h3, h4 {
+      line-height: 1.2;
+    }
+    h2 {
+      margin-top: 2em;
+    }
+    h3 {
+      margin-top: 1.5em;
+    }
+    ul, ol {
+      padding-left: 1.5em;
+    }
+    a {
+      color: #07a;
+      overflow-wrap: anywhere;
+    }
+    a:visited {
+      color: #941352;
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid #d9d9d9;
+      margin: 2em 0;
+    }
+    blockquote {
+      color: #456;
+      margin: 1.5em 0;
+      padding-left: 1em;
+      border-left: 3px solid #ccc;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.25em 0;
+    }
+    caption {
+      text-align: left;
+      margin-bottom: 0.5em;
+    }
+    th, td {
+      border: 1px solid #d9d9d9;
+      padding: 0.45em 0.7em;
+      text-align: left;
+      vertical-align: top;
+      overflow-wrap: break-word;
+    }
+    th {
+      background-color: #f5f5f5;
+    }
+    code, kbd, pre {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.92em;
+    }
+    code, kbd {
+      background-color: #f2f2f2;
+      border-radius: 3px;
+    }
+    code {
+      padding: 0.08em 0.22em;
+      overflow-wrap: anywhere;
+      -webkit-box-decoration-break: clone;
+      box-decoration-break: clone;
+    }
+    kbd {
+      padding: 0.08em 0.3em;
+      border: 1px solid #ccc;
+      white-space: nowrap;
+    }
+    pre {
+      background-color: #f5f5f5;
+      padding: 0.8em 1em;
+      overflow-x: auto;
+    }
+    pre code {
+      background: none;
+      padding: 0;
+      overflow-wrap: normal;
+    }
+    dt {
+      font-weight: 700;
+      margin-top: 1em;
+    }
+    dd {
+      margin: 0.35em 0 0 1.25em;
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        color: #d9d9d9;
+        background-color: #000;
+      }
+      a {
+        color: #00a2e7;
+      }
+      a:visited {
+        color: #ca1a70;
+      }
+      hr {
+        border-top-color: #333;
+      }
+      blockquote {
+        color: #d3c9be;
+        border-left-color: #444;
+      }
+      th, td {
+        border-color: #333;
+      }
+      th {
+        background-color: #141414;
+      }
+      code, kbd {
+        background-color: #1a1a1a;
+      }
+      kbd {
+        border-color: #444;
+      }
+      pre {
+        background-color: #141414;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Hướng dẫn sử dụng NeoUnikey</h1>
+    <p>Phiên bản 0.1.0, viết lại UniKeyNT 4.6 RC2 bằng Rust.</p>
+  </header>
+
+  <hr>
+
+  <section id="gioi-thieu">
+    <h2>Giới thiệu</h2>
+    <p>NeoUnikey là bộ gõ tiếng Việt cho Windows 10 và Windows 11 bản 64-bit.</p>
+    <ul>
+      <li>Chương trình chỉ gồm một tệp <code>neounikey.exe</code>, không cần cài đặt và không cần phông chữ đi kèm.</li>
+      <li>Giao diện hỗ trợ DPI cao theo chuẩn Per-Monitor V2 và đổi màu theo chế độ Sáng hoặc Tối của Windows.</li>
+      <li>NeoUnikey hỗ trợ 6 kiểu gõ, 17 bảng mã gõ, bảng gõ tắt và công cụ chuyển mã cho clipboard, tệp <code>.txt</code> và tệp <code>.rtf</code>.</li>
+      <li>Khi gõ Unicode, chương trình gửi ký tự trực tiếp nên không làm mất nội dung clipboard. Chương trình chỉ dùng clipboard khi bạn bật tùy chọn tương ứng hoặc khi gõ trong cửa sổ GTK dùng lớp <code>gdkWindow</code>.</li>
+      <li>NeoUnikey là phần mềm miễn phí và mã nguồn mở theo giấy phép <a href="https://github.com/joshrye/neounikey/blob/main/LICENSE">ISC</a>.</li>
+    </ul>
+  </section>
+
+  <nav id="muc-luc" aria-label="Mục lục">
+    <h2>Mục lục</h2>
+    <ol>
+      <li>
+        <a href="#bat-dau">Cài đặt và bắt đầu nhanh</a>
+        <ol>
+          <li><a href="#chay-nhanh">Mở NeoUnikey và chuyển chế độ tiếng Việt</a></li>
+          <li><a href="#cau-hinh-va-admin">Tệp cấu hình, tự khởi động và quyền admin</a></li>
+        </ol>
+      </li>
+      <li>
+        <a href="#bang-ma">Các bảng mã tiếng Việt</a>
+        <ol>
+          <li><a href="#unicode">Unicode dựng sẵn và Unicode tổ hợp</a></li>
+          <li><a href="#he-thong-bang-ma">Danh sách bảng mã và cách chọn</a></li>
+        </ol>
+      </li>
+      <li>
+        <a href="#phuong-phap-go">Các kiểu gõ tiếng Việt</a>
+        <ol>
+          <li><a href="#nguyen-tac-chung">Nguyên tắc chung và cách chọn kiểu gõ</a></li>
+          <li><a href="#telex">Kiểu gõ Telex</a></li>
+          <li><a href="#simple-telex">Kiểu gõ Telex giản lược</a></li>
+          <li><a href="#vni">Kiểu gõ VNI</a></li>
+          <li><a href="#viqr">Kiểu gõ VIQR</a></li>
+          <li><a href="#microsoft-vi">Kiểu gõ Microsoft VI Layout</a></li>
+          <li><a href="#tu-dinh-nghia-kieu-go">Kiểu gõ tự định nghĩa</a></li>
+          <li><a href="#go-xen-ke">Gõ xen kẽ tiếng nước ngoài và ngắt từ</a></li>
+        </ol>
+      </li>
+      <li>
+        <a href="#giao-dien">Giao diện, tính năng và phím nóng</a>
+        <ol>
+          <li><a href="#khay-he-thong">Biểu tượng và menu khay hệ thống</a></li>
+          <li><a href="#bang-dieu-khien">Bảng điều khiển</a></li>
+          <li><a href="#go-tat">Gõ tắt và bảng gõ tắt</a></li>
+          <li><a href="#cong-cu-chuyen-ma">Công cụ chuyển mã</a></li>
+          <li><a href="#sua-loi-tu-dien">Hộp thoại sửa lỗi tự điền</a></li>
+          <li><a href="#phim-nong">Các phím nóng</a></li>
+        </ol>
+      </li>
+      <li><a href="#emacs-vim">Dùng NeoUnikey với Emacs và gVim</a></li>
+      <li><a href="#chu-y-faq">Xử lý sự cố thường gặp</a></li>
+      <li><a href="#thong-tin">Thông tin và cảm ơn</a></li>
+    </ol>
+  </nav>
+
+  <hr>
+
+  <main>
+    <section id="bat-dau">
+      <h2>1. Cài đặt và bắt đầu nhanh</h2>
+
+      <h3 id="chay-nhanh">1.1 Mở NeoUnikey và chuyển chế độ tiếng Việt</h3>
+      <p>Chép tệp <code>neounikey.exe</code> vào một thư mục có quyền ghi. Nếu bạn mở NeoUnikey khi chương trình đang chạy, phiên bản mới sẽ hiện thông báo và đưa cửa sổ <a href="#bang-dieu-khien">Bảng điều khiển</a> hiện có lên trên.</p>
+      <ol>
+        <li>Chạy tệp <code>neounikey.exe</code>.</li>
+        <li>Trong <a href="#bang-dieu-khien">Bảng điều khiển</a>, kiểm tra mục <strong>Bảng mã</strong> đang chọn Unicode và mục <strong>Kiểu gõ</strong> đang chọn Telex hoặc VNI.</li>
+        <li>Tìm biểu tượng NeoUnikey ở góc dưới bên phải thanh tác vụ Windows. Chữ <code>V</code> màu đỏ nghĩa là đang bật chế độ tiếng Việt, còn chữ <code>E</code> màu xanh dương là chế độ tiếng Anh. Nhấp chuột trái vào biểu tượng hoặc nhấn <kbd>Ctrl</kbd>+<kbd>Shift</kbd> để đổi giữa hai chế độ.</li>
+        <li>Mở Notepad hoặc trình duyệt và gõ <code>tieengs Vieetj</code> theo kiểu Telex hoặc <code>tie6ng1 Vie6t5</code> theo kiểu VNI để nhận kết quả <code>tiếng Việt</code>.</li>
+      </ol>
+      <p>Nút <strong>Đóng</strong> chỉ ẩn Bảng điều khiển xuống khay hệ thống để chương trình chạy nền. Chọn <strong>Kết thúc</strong> trong Bảng điều khiển hoặc trong menu khay hệ thống khi muốn thoát chương trình.</p>
+
+      <h3 id="cau-hinh-va-admin">1.2 Tệp cấu hình, tự khởi động và quyền admin</h3>
+      <p>NeoUnikey lưu các tệp cấu hình và dữ liệu trong cùng thư mục với <code>neounikey.exe</code>:</p>
+      <ul>
+        <li>Tệp <code>config.ini</code> lưu toàn bộ tùy chọn người dùng dưới mục <code>[NeoUnikey]</code>.</li>
+        <li>Tệp <code>ukmacro.txt</code> lưu bảng gõ tắt theo mã hóa UTF-8.</li>
+        <li>Tệp <code>keymap.txt</code> lưu ánh xạ phím của kiểu gõ tự định nghĩa.</li>
+        <li>Tệp <code>uk_process_state.txt</code> lưu trạng thái tiếng Việt hoặc tiếng Anh theo tên tệp <code>.exe</code> khi bạn bật tùy chọn <strong>Bật/Tắt theo từng ứng dụng</strong>.</li>
+      </ul>
+      <p>Nhóm <strong>Hệ thống</strong> trong Bảng điều khiển có hai tùy chọn liên quan đến quyền chạy và khởi động:</p>
+      <ul>
+        <li><strong>Khởi động cùng Windows.</strong> Tạo khóa Registry <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\NeoUnikey</code> để tự mở NeoUnikey khi bạn đăng nhập Windows.</li>
+        <li><strong>Chạy với quyền admin.</strong> Tạo tác vụ <code>\NeoUnikey</code> trong Task Scheduler với mức quyền cao nhất. Tùy chọn này mặc định bật và chỉ hỏi UAC một lần khi thiết lập. Khi chạy ở chế độ này, tiêu đề Bảng điều khiển hiện thêm chữ <code>(Admin)</code> và bạn gõ được tiếng Việt trong các cửa sổ có quyền quản trị như Task Manager hoặc Terminal.</li>
+      </ul>
+    </section>
+
+    <section id="bang-ma">
+      <h2>2. Các bảng mã tiếng Việt</h2>
+      <p>Chọn bảng mã Unicode trừ khi ứng dụng hoặc tài liệu cũ yêu cầu bảng mã khác.</p>
+
+      <h3 id="unicode">2.1 Unicode dựng sẵn và Unicode tổ hợp</h3>
+      <p>Unicode dựng sẵn dùng một mã ký tự duy nhất cho mỗi chữ cái có dấu, ví dụ chữ <code>ế</code>. Unicode tổ hợp ghép chữ cái gốc với ký tự dấu kết hợp đứng sau. Một số phông chữ hoặc phần mềm hiển thị chữ Unicode tổ hợp bị lệch dấu, vì vậy hãy chọn Unicode dựng sẵn trong đa số trường hợp.</p>
+      <ul>
+        <li>Trong danh sách bảng mã gõ, chọn mục Unicode cho dạng dựng sẵn và Composite Unicode, hiển thị là Unicode tổ hợp trong menu khay hệ thống, cho dạng tổ hợp.</li>
+        <li>Trong <a href="#cong-cu-chuyen-ma">Công cụ chuyển mã</a>, danh sách <strong>Nguồn</strong> có một mục Unicode dùng chung vì bộ đọc xử lý cả hai dạng. Danh sách <strong>Đích</strong> tách riêng mục Unicode cho dạng dựng sẵn và <code>Unicode (Composite - To hop)</code> cho dạng tổ hợp.</li>
+      </ul>
+
+      <h3 id="he-thong-bang-ma">2.2 Danh sách bảng mã và cách chọn</h3>
+      <p>NeoUnikey hỗ trợ 17 bảng mã gõ:</p>
+      <ul>
+        <li>Bảng mã Unicode là dạng dựng sẵn theo chuẩn UTF-16LE trên Windows và là lựa chọn mặc định.</li>
+        <li>Bảng mã Composite Unicode, hiển thị là Unicode tổ hợp trong menu khay hệ thống, xuất dạng Unicode tổ hợp.</li>
+        <li>Các bảng mã cũ gồm TCVN3 (ABC), VNI Windows, VISCII, VPS, BK HCM 1, BK HCM 2, Vietware F và Vietware X dùng cho văn bản cần phông chữ 1-byte hoặc 2-byte như <code>.VnTime</code>, <code>VNI-Times</code> hay <code>VPS Times</code>.</li>
+        <li>Bảng mã Vietnamese locale CP 1258 xuất ký tự theo chuẩn Windows-1258 với cơ chế dấu tổ hợp của Microsoft.</li>
+        <li>Bảng mã VIQR biểu diễn chữ tiếng Việt bằng ký tự ASCII.</li>
+        <li>Các bảng mã UTF-8 Literal, NCR Decimal, NCR Hex và Unicode C String xuất chuỗi UTF-8, mã HTML dạng <code>&amp;#DDD;</code> hoặc <code>&amp;#xHHH;</code>, hoặc chuỗi thoát kiểu C để chèn vào mã nguồn.</li>
+        <li>Bảng mã X UTF-8 xuất byte UTF-8 cho các ứng dụng gốc Unix trên Windows, xem tại <a href="#emacs-vim">Mục 5</a>.</li>
+      </ul>
+      <p>Để đổi bảng mã gõ, chọn ở mục <strong>Bảng mã</strong> trong Bảng điều khiển, chọn trong menu khay hệ thống, hoặc nhấn phím nóng từ <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F1</kbd> đến <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd>. Menu khay hệ thống hiện trực tiếp ba bảng mã Unicode, TCVN3 (ABC), VNI Windows và đặt 14 bảng mã còn lại trong mục <strong>Bảng mã khác</strong>.</p>
+    </section>
+
+    <section id="phuong-phap-go">
+      <h2>3. Các kiểu gõ tiếng Việt</h2>
+
+      <h3 id="nguyen-tac-chung">3.1 Nguyên tắc chung và cách chọn kiểu gõ</h3>
+      <p>Bạn gõ chữ cái gốc trước rồi gõ các phím tạo dấu thanh, dấu mũ, dấu móc, dấu trăng hoặc nét ngang của chữ <code>đ</code>. Khi tùy chọn <strong>Cho phép đặt dấu tự do</strong> đang bật, bạn gõ phím dấu ở cuối từ vẫn ra đúng dấu trên nguyên âm, ví dụ gõ <code>hoangf</code> thành <code>hoàng</code>. Nếu muốn chỉ đặt dấu ngay sau nguyên âm, hãy tắt tùy chọn này trong Bảng điều khiển.</p>
+      <p>Chữ hoa và chữ thường phụ thuộc trạng thái phím <kbd>Shift</kbd> và <kbd>Caps Lock</kbd>. Với Unicode và các bảng mã 2-byte, bạn chỉ cần viết hoa chữ cái gốc mà không cần giữ <kbd>Shift</kbd> khi gõ phím dấu. Các bảng mã 1-byte cũ như TCVN3 (ABC), BK HCM 1, VISCII và VPS cần dùng bộ phông chữ hoa riêng để hiển thị chữ hoa có dấu.</p>
+      <p>Chọn kiểu gõ tại mục <strong>Kiểu gõ</strong> trong Bảng điều khiển hoặc trong menu khay hệ thống. Kiểu gõ và bảng mã đầu ra độc lập với nhau, nên bạn dùng được kiểu Telex hoặc VNI cùng bảng mã VIQR bằng tổ hợp <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> để gõ văn bản ASCII. Khi đó, cả <code>tieengs Vieetj</code> theo kiểu Telex và <code>tie6ng1 Vie6t5</code> theo kiểu VNI đều ra kết quả <code>tie^'ng Vie^.t</code>.</p>
+
+      <h3 id="telex">3.2 Kiểu gõ Telex</h3>
+      <table>
+        <caption>Bảng 1. Các phím của kiểu gõ Telex.</caption>
+        <thead>
+          <tr>
+            <th>Phím</th>
+            <th>Tác dụng</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>s</code></td>
+            <td>Đặt dấu sắc.</td>
+          </tr>
+          <tr>
+            <td><code>f</code></td>
+            <td>Đặt dấu huyền.</td>
+          </tr>
+          <tr>
+            <td><code>r</code></td>
+            <td>Đặt dấu hỏi.</td>
+          </tr>
+          <tr>
+            <td><code>x</code></td>
+            <td>Đặt dấu ngã.</td>
+          </tr>
+          <tr>
+            <td><code>j</code></td>
+            <td>Đặt dấu nặng.</td>
+          </tr>
+          <tr>
+            <td><code>z</code></td>
+            <td>Xóa dấu thanh đã đặt, ví dụ gõ <code>toansz</code> cho ra <code>toan</code>.</td>
+          </tr>
+          <tr>
+            <td><code>w</code></td>
+            <td>Đặt dấu trăng cho <code>a</code> thành <code>ă</code>, đặt dấu móc cho <code>o</code> thành <code>ơ</code> và cho <code>u</code> thành <code>ư</code>. Gõ <code>w</code> đứng riêng để tạo <code>ư</code> hoặc <code>W</code> để tạo <code>Ư</code>.</td>
+          </tr>
+          <tr>
+            <td><code>aa</code></td>
+            <td>Tạo chữ <code>â</code>.</td>
+          </tr>
+          <tr>
+            <td><code>dd</code></td>
+            <td>Tạo chữ <code>đ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>ee</code></td>
+            <td>Tạo chữ <code>ê</code>.</td>
+          </tr>
+          <tr>
+            <td><code>oo</code></td>
+            <td>Tạo chữ <code>ô</code>.</td>
+          </tr>
+          <tr>
+            <td><code>[</code> hoặc <code>{</code></td>
+            <td>Tạo chữ <code>ơ</code> hoặc <code>Ơ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>]</code> hoặc <code>}</code></td>
+            <td>Tạo chữ <code>ư</code> hoặc <code>Ư</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>Ví dụ:</p>
+      <blockquote>
+        <p>Gõ <code>tieengs Vieetj</code> cho ra <code>tiếng Việt</code>.<br>Gõ <code>dduwowngf</code> cho ra <code>đường</code>.<br>Gõ <code>w</code> đứng riêng cho ra <code>ư</code>.</p>
+      </blockquote>
+      <p>Nếu đặt nhầm dấu thanh khi vẫn đang ở trong cùng từ, bạn chỉ cần gõ phím dấu khác để đổi lại. Ví dụ, gõ <code>toanfs</code> cho ra <code>toán</code> và gõ <code>toansz</code> cho ra <code>toan</code>.</p>
+
+      <h3 id="simple-telex">3.3 Kiểu gõ Telex giản lược</h3>
+      <p>Kiểu gõ Telex giản lược, hiển thị là Simple Telex khi dùng giao diện tiếng Anh, giữ nguyên các phím dấu thanh, dấu mũ <code>aa</code>, <code>ee</code>, <code>oo</code>, chữ <code>dd</code> và tổ hợp <code>aw</code>, <code>ow</code>, <code>uw</code> giống kiểu Telex, nhưng bỏ hai quy tắc dễ trùng khi gõ tiếng Anh hoặc viết mã:</p>
+      <ul>
+        <li>Phím <code>w</code> chỉ đặt dấu trăng hoặc dấu móc cho <code>a</code>, <code>o</code>, <code>u</code> trong từ, còn khi không có các nguyên âm này thì giữ nguyên chữ <code>w</code>.</li>
+        <li>Các phím <code>[</code>, <code>]</code>, <code>{</code> và <code>}</code> giữ nguyên ký tự dấu ngoặc thay vì đổi thành <code>ơ</code> và <code>ư</code>.</li>
+      </ul>
+
+      <h3 id="vni">3.4 Kiểu gõ VNI</h3>
+      <p>Kiểu gõ VNI dùng hàng phím số từ <code>0</code> đến <code>9</code> để bỏ dấu tiếng Việt.</p>
+      <table>
+        <caption>Bảng 2. Các phím của kiểu gõ VNI.</caption>
+        <thead>
+          <tr>
+            <th>Phím</th>
+            <th>Tác dụng</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>1</code></td>
+            <td>Đặt dấu sắc.</td>
+          </tr>
+          <tr>
+            <td><code>2</code></td>
+            <td>Đặt dấu huyền.</td>
+          </tr>
+          <tr>
+            <td><code>3</code></td>
+            <td>Đặt dấu hỏi.</td>
+          </tr>
+          <tr>
+            <td><code>4</code></td>
+            <td>Đặt dấu ngã.</td>
+          </tr>
+          <tr>
+            <td><code>5</code></td>
+            <td>Đặt dấu nặng.</td>
+          </tr>
+          <tr>
+            <td><code>6</code></td>
+            <td>Đặt dấu mũ cho <code>a</code>, <code>e</code>, <code>o</code> thành <code>â</code>, <code>ê</code>, <code>ô</code>.</td>
+          </tr>
+          <tr>
+            <td><code>7</code></td>
+            <td>Đặt dấu móc cho <code>u</code>, <code>o</code> thành <code>ư</code>, <code>ơ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>8</code></td>
+            <td>Đặt dấu trăng cho <code>a</code> thành <code>ă</code>.</td>
+          </tr>
+          <tr>
+            <td><code>9</code></td>
+            <td>Tạo nét ngang cho <code>d</code> thành <code>đ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>0</code></td>
+            <td>Xóa dấu thanh đã đặt.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>Ví dụ:</p>
+      <blockquote>
+        <p>Gõ <code>tie6ng1 Vie6t5</code> cho ra <code>tiếng Việt</code>.<br>Gõ <code>d9u7o7ng2</code> cho ra <code>đường</code>.</p>
+      </blockquote>
+      <p>Khi bật tùy chọn <strong>Cho phép đặt dấu tự do</strong>, bạn gõ được các phím số ở cuối từ, ví dụ gõ <code>duong972</code> thành <code>đường</code>. Nếu lỡ đặt nhầm dấu thanh, gõ phím số của dấu mới để đổi lại, ví dụ gõ <code>toan21</code> ra <code>toán</code> và gõ <code>toan10</code> ra <code>toan</code>.</p>
+
+      <h3 id="viqr">3.5 Kiểu gõ VIQR</h3>
+      <p>Kiểu gõ VIQR quy định cách nhấn phím để gõ tiếng Việt, khác với bảng mã VIQR ở đầu ra ASCII. Bạn dùng được kiểu gõ VIQR với mọi bảng mã đầu ra như Unicode, TCVN3 (ABC) hoặc VNI Windows. Trong NeoUnikey, kiểu gõ VIQR hỗ trợ cả phím <code>+</code> và phím <code>*</code> để đặt dấu móc.</p>
+      <table>
+        <caption>Bảng 3. Các phím của kiểu gõ VIQR.</caption>
+        <thead>
+          <tr>
+            <th>Phím</th>
+            <th>Tác dụng</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>'</code></td>
+            <td>Phím nháy đơn đặt dấu sắc.</td>
+          </tr>
+          <tr>
+            <td><code>`</code></td>
+            <td>Phím dấu huyền ASCII đặt dấu huyền.</td>
+          </tr>
+          <tr>
+            <td><code>?</code></td>
+            <td>Đặt dấu hỏi.</td>
+          </tr>
+          <tr>
+            <td><code>~</code></td>
+            <td>Đặt dấu ngã.</td>
+          </tr>
+          <tr>
+            <td><code>.</code></td>
+            <td>Phím dấu chấm đặt dấu nặng.</td>
+          </tr>
+          <tr>
+            <td><code>^</code></td>
+            <td>Đặt dấu mũ cho <code>a</code>, <code>e</code>, <code>o</code> thành <code>â</code>, <code>ê</code>, <code>ô</code>.</td>
+          </tr>
+          <tr>
+            <td><code>+</code> hoặc <code>*</code></td>
+            <td>Đặt dấu móc cho <code>u</code>, <code>o</code> thành <code>ư</code>, <code>ơ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>(</code></td>
+            <td>Đặt dấu trăng cho <code>a</code> thành <code>ă</code>.</td>
+          </tr>
+          <tr>
+            <td><code>dd</code></td>
+            <td>Tạo chữ <code>đ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>0</code></td>
+            <td>Xóa dấu thanh đã đặt.</td>
+          </tr>
+          <tr>
+            <td><code>\</code></td>
+            <td>Giữ nguyên ký tự dấu câu đứng ngay sau phím này mà không chuyển thành dấu tiếng Việt.</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>Ví dụ:</p>
+      <blockquote>
+        <p>Gõ <code>tie^'ng Vie^.t</code> cho ra <code>tiếng Việt</code>.<br>Gõ <code>ddu+o+`ng</code> hoặc <code>ddu*o*ng`</code> cho ra <code>đường</code>.<br>Gõ <code>tan\?</code> cho ra <code>tan?</code>, còn <code>tan?</code> cho ra <code>tản</code>.</p>
+      </blockquote>
+
+      <h3 id="microsoft-vi">3.6 Kiểu gõ Microsoft VI Layout</h3>
+      <p>Kiểu gõ Microsoft VI Layout mô phỏng bố cục bàn phím tiếng Việt của Microsoft. Hàng phím số và hai phím dấu ngoặc vuông nhập trực tiếp chữ cái có dấu mũ, dấu trăng, chữ <code>đ</code> và dấu thanh.</p>
+      <table>
+        <caption>Bảng 4. Các phím của kiểu gõ Microsoft VI Layout.</caption>
+        <thead>
+          <tr>
+            <th>Phím thường và khi giữ Shift</th>
+            <th>Tác dụng</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>1</code> hoặc <code>!</code></td>
+            <td>Tạo chữ <code>ă</code> hoặc <code>Ă</code>.</td>
+          </tr>
+          <tr>
+            <td><code>2</code> hoặc <code>@</code></td>
+            <td>Tạo chữ <code>â</code> hoặc <code>Â</code>.</td>
+          </tr>
+          <tr>
+            <td><code>3</code> hoặc <code>#</code></td>
+            <td>Tạo chữ <code>ê</code> hoặc <code>Ê</code>.</td>
+          </tr>
+          <tr>
+            <td><code>4</code> hoặc <code>$</code></td>
+            <td>Tạo chữ <code>ô</code> hoặc <code>Ô</code>.</td>
+          </tr>
+          <tr>
+            <td><code>5</code> hoặc <code>%</code></td>
+            <td>Đặt dấu huyền.</td>
+          </tr>
+          <tr>
+            <td><code>6</code> hoặc <code>^</code></td>
+            <td>Đặt dấu hỏi.</td>
+          </tr>
+          <tr>
+            <td><code>7</code> hoặc <code>&amp;</code></td>
+            <td>Đặt dấu ngã.</td>
+          </tr>
+          <tr>
+            <td><code>8</code> hoặc <code>*</code></td>
+            <td>Đặt dấu sắc.</td>
+          </tr>
+          <tr>
+            <td><code>9</code> hoặc <code>(</code></td>
+            <td>Đặt dấu nặng.</td>
+          </tr>
+          <tr>
+            <td><code>0</code> hoặc <code>)</code></td>
+            <td>Tạo chữ <code>đ</code> hoặc <code>Đ</code>.</td>
+          </tr>
+          <tr>
+            <td><code>[</code> hoặc <code>{</code></td>
+            <td>Tạo chữ <code>ư</code> hoặc <code>Ư</code>.</td>
+          </tr>
+          <tr>
+            <td><code>]</code> hoặc <code>}</code></td>
+            <td>Tạo chữ <code>ơ</code> hoặc <code>Ơ</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3 id="tu-dinh-nghia-kieu-go">3.7 Kiểu gõ tự định nghĩa</h3>
+      <p>Chọn mục <strong>Tự định nghĩa</strong> trong ô <strong>Kiểu gõ</strong> rồi nhấn nút <strong>...</strong> bên cạnh để mở hộp thoại Định nghĩa kiểu gõ. NeoUnikey lưu cấu hình phím vào tệp <code>keymap.txt</code>.</p>
+      <ul>
+        <li><strong>Nạp kiểu gõ có sẵn.</strong> Chọn một kiểu gõ trong mục <strong>Kiểu gõ có sẵn</strong> rồi nhấn <strong>Nạp kiểu gõ này</strong> để lấy danh sách phím của Telex, Telex giản lược, VNI, VIQR hoặc Microsoft VI Layout làm mẫu chỉnh sửa.</li>
+        <li><strong>Thêm hoặc sửa phím.</strong> Trong khung <strong>Định nghĩa phím</strong>, chọn thao tác cần gán, gõ ký tự phím vào ô <strong>Phím</strong> rồi nhấn <strong>Thêm</strong> hoặc nhấn <kbd>Enter</kbd> để thêm mới. Chọn một dòng trong danh sách rồi nhấn <strong>Thay đổi</strong> để cập nhật dòng đó. Các thao tác hỗ trợ gồm <code>Tone0</code> đến <code>Tone5</code>, <code>Roof-All</code>, <code>Roof-A</code>, <code>Roof-E</code>, <code>Roof-O</code>, <code>Hook-Bowl</code>, <code>Hook-UO</code>, <code>Hook-U</code>, <code>Hook-O</code>, <code>Bowl</code>, <code>D-Mark</code>, <code>Telex-W</code>, <code>Escape</code>, và 14 ký tự gõ trực tiếp là <code>DD</code>, <code>dd</code>, <code>A^</code>, <code>a^</code>, <code>A(</code>, <code>a(</code>, <code>E^</code>, <code>e^</code>, <code>O^</code>, <code>o^</code>, <code>O+</code>, <code>o+</code>, <code>U+</code>, <code>u+</code>.</li>
+        <li><strong>Quản lý danh sách và tệp cấu hình.</strong> Nhấn <strong>Chuyển lên</strong>, <strong>Chuyển xuống</strong>, <strong>Xóa</strong> hoặc <strong>Xóa tất cả</strong> để sắp xếp và dọn danh sách. Nhấn <strong>Mở tệp...</strong> hoặc <strong>Lưu tệp...</strong> để nạp hoặc xuất tệp ánh xạ phím, sau đó nhấn <strong>OK</strong> để lưu vào <code>keymap.txt</code> và áp dụng.</li>
+      </ul>
+
+      <h3 id="go-xen-ke">3.8 Gõ xen kẽ tiếng nước ngoài và ngắt từ</h3>
+      <p>Dùng các cách sau để gõ từ tiếng nước ngoài mà không cần tắt chế độ tiếng Việt:</p>
+      <ul>
+        <li><strong>Gõ lặp phím dấu để hoàn tác.</strong> Nhấn lặp lại phím vừa tạo dấu để trả về phím gốc. Ví dụ trong kiểu Telex, gõ <code>guitarr</code> thành <code>guitar</code>, <code>ww</code> thành <code>w</code>, <code>ddd</code> thành <code>dd</code> và <code>aaa</code> thành <code>aa</code>. Trong kiểu VNI, gõ <code>e11</code> thành <code>e1</code> và <code>a66</code> thành <code>a6</code>.</li>
+        <li><strong>Kiểm tra chính tả và tự động khôi phục từ sai.</strong> Hai tùy chọn này mặc định bật. Các từ không hợp lệ theo vần tiếng Việt như <code>windows</code>, <code>google</code> hoặc <code>github</code> sẽ trở về phím gốc ngay khi bạn gõ dấu cách hoặc dấu ngắt từ.</li>
+        <li><strong>Nhấn phím Shift đơn lẻ.</strong> Nhấn và thả riêng phím <kbd>Shift</kbd> khi đang bật <strong>Tự động khôi phục từ sai</strong> để trả ngay từ đang gõ dở về phím gốc.</li>
+        <li><strong>Nhấn phím Ctrl đơn lẻ hoặc phím Pause.</strong> Nhấn và thả riêng phím <kbd>Ctrl</kbd>, hoặc nhấn phím không sinh ký tự như <kbd>Pause</kbd>, để xóa bộ đệm từ hiện tại. Khi đó, các phím gõ tiếp theo không ghép dấu vào phần chữ trước đó. Ví dụ trong kiểu Telex, gõ <code>a</code>, nhấn <kbd>Ctrl</kbd>, rồi gõ <code>sk</code> sẽ ra <code>ask</code>. Trong kiểu VNI, gõ <code>a</code>, nhấn <kbd>Ctrl</kbd>, rồi gõ <code>8</code> sẽ ra <code>a8</code>.</li>
+      </ul>
+      <p>Nếu thường xuyên viết mã hoặc gõ tiếng Anh, hãy chuyển sang <a href="#simple-telex">kiểu gõ Telex giản lược</a> và bật tùy chọn <strong>Bật/Tắt theo từng ứng dụng</strong>.</p>
+    </section>
+
+    <section id="giao-dien">
+      <h2>4. Giao diện, tính năng và phím nóng</h2>
+
+      <h3 id="khay-he-thong">4.1 Biểu tượng và menu khay hệ thống</h3>
+      <p>Biểu tượng NeoUnikey ở khay hệ thống hiển thị chữ <code>V</code> màu đỏ khi bật chế độ tiếng Việt và chữ <code>E</code> màu xanh dương khi ở chế độ tiếng Anh.</p>
+      <ul>
+        <li><strong>Nhấp chuột trái.</strong> Đổi qua lại giữa chế độ tiếng Việt và chế độ tiếng Anh.</li>
+        <li><strong>Nhấp đúp chuột trái.</strong> Đổi trạng thái chế độ gõ và mở cửa sổ <a href="#bang-dieu-khien">Bảng điều khiển</a>.</li>
+        <li><strong>Nhấp chuột phải.</strong> Mở menu khay hệ thống chứa các lệnh <strong>Hướng dẫn</strong>, <strong>Công cụ chuyển mã...</strong>, <strong>Chuyển mã nhanh</strong>, <strong>Bảng điều khiển...</strong> và <strong>Kết thúc</strong>. Menu này cũng có hai mục bật tắt <strong>Bật kiểm tra chính tả</strong> và <strong>Cho phép gõ tắt</strong>, mục <strong>Soạn bảng gõ tắt...</strong>, menu chọn <strong>Kiểu gõ</strong>, ba bảng mã Unicode, TCVN3 (ABC), VNI Windows và menu con <strong>Bảng mã khác</strong> chứa 14 bảng mã còn lại.</li>
+      </ul>
+
+      <h3 id="bang-dieu-khien">4.2 Bảng điều khiển</h3>
+      <p>Mở cửa sổ này từ menu khay hệ thống, bằng cách nhấp đúp vào biểu tượng khay hệ thống, hoặc nhấn <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F5</kbd>. Nút <strong>Mở rộng</strong> hoặc <strong>Thu nhỏ</strong> ẩn hoặc hiện năm nhóm tùy chọn phía dưới, còn hàng nút ở đáy luôn hiển thị.</p>
+
+      <h4>Nhóm điều khiển</h4>
+      <ul>
+        <li><strong>Bảng mã.</strong> Chọn bảng mã đầu ra khi gõ. Mặc định là Unicode.</li>
+        <li><strong>Kiểu gõ.</strong> Chọn kiểu gõ tiếng Việt, mặc định là Telex. Khi chọn mục <strong>Tự định nghĩa</strong>, nhấn nút <strong>...</strong> bên cạnh để mở hộp thoại <a href="#tu-dinh-nghia-kieu-go">Định nghĩa kiểu gõ</a>.</li>
+        <li><strong>Phím chuyển.</strong> Tổ hợp phím tắt để đổi giữa chế độ tiếng Việt và chế độ tiếng Anh, mặc định là <kbd>Ctrl</kbd>+<kbd>Shift</kbd>. Chọn một hoặc nhiều phím <kbd>Ctrl</kbd>, <kbd>Shift</kbd>, <kbd>Alt</kbd>, <kbd>Win</kbd> rồi gõ thêm phím phụ vào ô bên cạnh nếu muốn. Nhấn <kbd>Backspace</kbd>, <kbd>Delete</kbd> hoặc <kbd>Esc</kbd> trong ô này để xóa phím phụ.</li>
+        <li><strong>Đóng</strong>, <strong>Kết thúc</strong> và <strong>Mở rộng</strong>. Nút <strong>Đóng</strong> ẩn Bảng điều khiển xuống khay hệ thống, nút <strong>Kết thúc</strong> thoát chương trình, còn nút <strong>Mở rộng</strong> hoặc <strong>Thu nhỏ</strong> ẩn hiện các nhóm tùy chọn nâng cao.</li>
+      </ul>
+
+      <h4>Nhóm tùy chọn nâng cao</h4>
+      <ul>
+        <li><strong>Cho phép đặt dấu tự do.</strong> Đặt dấu thanh ở cuối từ thay vì phải đặt ngay sau nguyên âm. Tùy chọn này mặc định bật.</li>
+        <li><strong>Đặt dấu oà, uý (thay vì òa, úy).</strong> Đặt dấu thanh lên âm tiết thứ hai trong các vần <code>oa</code>, <code>oe</code>, <code>uy</code> theo quy tắc mới như <code>hoà</code>, <code>thuỷ</code>, <code>khoẻ</code>. Khi tắt, NeoUnikey đặt dấu theo kiểu cũ như <code>hòa</code>, <code>thủy</code>, <code>khỏe</code>. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Luôn sử dụng clipboard cho unicode.</strong> Gửi chữ Unicode bằng cách chép vào clipboard rồi dán bằng <kbd>Ctrl</kbd>+<kbd>V</kbd> thay vì gửi phím trực tiếp bằng <code>SendInput</code>. Chỉ bật mục này với ứng dụng không nhận Unicode trực tiếp. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Bật kiểm tra chính tả.</strong> Chỉ biến đổi chữ cái khi các ký tự tạo thành vần tiếng Việt hợp lệ. Tùy chọn này mặc định bật.</li>
+        <li><strong>Tự động khôi phục từ sai.</strong> Trả từ không hợp lệ tiếng Việt về phím gốc khi bạn gõ dấu cách hoặc ngắt từ, đồng thời bật tính năng nhấn phím <kbd>Shift</kbd> đơn lẻ để khôi phục ngay từ đang gõ. Mục này chỉ dùng được khi đang bật kiểm tra chính tả và mặc định bật.</li>
+      </ul>
+
+      <h4>Nhóm thông báo</h4>
+      <ul>
+        <li><strong>Thông báo khi bật/tắt tiếng Việt.</strong> Hiện thông báo ở khay hệ thống mỗi khi bạn đổi chế độ tiếng Việt hoặc đổi bảng mã bằng phím nóng. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Thông báo khi chuyển mã.</strong> Hiện thông báo ở khay hệ thống sau khi bạn chuyển mã clipboard bằng <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd>. Tùy chọn này mặc định tắt.</li>
+        <li>Ba tùy chọn <strong>Âm thanh khi khởi động thu nhỏ</strong>, <strong>Âm thanh khi bật/tắt tiếng Việt</strong> và <strong>Âm thanh khi chuyển mã</strong> phát âm thanh hệ thống cho từng sự kiện tương ứng. Cả ba mặc định bật.</li>
+      </ul>
+
+      <h4>Nhóm tùy chọn gõ tắt</h4>
+      <ul>
+        <li><strong>Cho phép gõ tắt.</strong> Thay từ gõ tắt bằng cụm chữ đã khai báo trong <code>ukmacro.txt</code> khi bạn gõ dấu cách hoặc dấu ngắt từ. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Gõ tắt cả khi tắt tiếng Việt.</strong> Cho phép thay từ gõ tắt ngay cả khi đang ở chế độ tiếng Anh. Mục này chỉ dùng được khi đã bật <strong>Cho phép gõ tắt</strong> và mặc định tắt.</li>
+        <li><strong>Bảng gõ tắt...</strong> Mở hộp thoại soạn danh sách từ gõ tắt, xem tại <a href="#go-tat">Mục 4.3</a>.</li>
+      </ul>
+
+      <h4>Nhóm sửa lỗi tự điền</h4>
+      <ul>
+        <li><strong>Cấu hình danh sách...</strong> Mở hộp thoại quản lý danh sách tiến trình cần sửa lỗi gợi ý tự điền, xem tại <a href="#sua-loi-tu-dien">Mục 4.5</a>.</li>
+      </ul>
+
+      <h4>Nhóm hệ thống</h4>
+      <ul>
+        <li><strong>Bật hộp thoại khi khởi động.</strong> Mở sẵn Bảng điều khiển mỗi khi chạy NeoUnikey. Tùy chọn này mặc định bật.</li>
+        <li><strong>Khởi động cùng Windows.</strong> Tự chạy NeoUnikey khi đăng nhập Windows, xem tại <a href="#cau-hinh-va-admin">Mục 1.2</a>. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Chạy với quyền admin.</strong> Chạy qua Task Scheduler với quyền quản trị để gõ được tiếng Việt trong mọi cửa sổ, xem tại <a href="#cau-hinh-va-admin">Mục 1.2</a>. Tùy chọn này mặc định bật.</li>
+        <li><strong>Bật/Tắt theo từng ứng dụng.</strong> Ghi nhớ riêng chế độ tiếng Việt hoặc tiếng Anh theo tên tệp <code>.exe</code> trong <code>uk_process_state.txt</code> và tự đổi chế độ khi bạn chuyển cửa sổ. Tùy chọn này mặc định tắt.</li>
+        <li><strong>Giao dien tieng Viet.</strong> Bỏ chọn mục này để chuyển toàn bộ giao diện NeoUnikey sang tiếng Anh, hoặc chọn lại để dùng tiếng Việt. Tùy chọn này mặc định bật.</li>
+      </ul>
+
+      <h4>Hàng nút dưới cùng</h4>
+      <p>Hàng nút dưới cùng gồm <strong>Hướng dẫn</strong> để mở tài liệu hướng dẫn, <strong>Thông tin</strong> để xem phiên bản và bản quyền, <strong>Mặc định</strong> để đưa mọi tùy chọn về giá trị ban đầu và <strong>Công cụ chuyển mã</strong> để mở hộp thoại chuyển mã.</p>
+
+      <h3 id="go-tat">4.3 Gõ tắt và bảng gõ tắt</h3>
+      <p>Bật tùy chọn <strong>Cho phép gõ tắt</strong> trong Bảng điều khiển hoặc menu khay hệ thống, sau đó nhấn <strong>Bảng gõ tắt...</strong> hoặc chọn <strong>Soạn bảng gõ tắt...</strong> từ khay hệ thống để chỉnh sửa danh sách:</p>
+      <ul>
+        <li><strong>Thêm hoặc cập nhật mục gõ tắt.</strong> Nhập từ gõ tắt dài tối đa 15 ký tự vào ô <strong>Thay thế</strong>, gồm chữ cái, số hoặc chữ Unicode. Nhập cụm thay thế vào ô <strong>Bằng</strong> rồi nhấn <strong>Thêm</strong> hoặc nhấn <kbd>Enter</kbd>.</li>
+        <li><strong>Tự động viết hoa theo chữ gõ tắt.</strong> Khi bật tùy chọn này, kiểu chữ hoa của từ gõ tắt quyết định kiểu chữ hoa của cụm thay thế. Ví dụ với mục <code>vn</code> thành <code>việt nam</code>, gõ <code>vn</code> cho ra <code>việt nam</code>, gõ <code>Vn</code> cho ra <code>Việt nam</code> và gõ <code>VN</code> cho ra <code>VIỆT NAM</code>.</li>
+        <li><strong>Lưu trữ và giới hạn.</strong> Bảng gõ tắt chứa tối đa 8192 mục, lưu bằng mã hóa UTF-8 trong tệp <code>ukmacro.txt</code> và xuất kết quả theo bảng mã gõ đang chọn. Dùng nút <strong>Mở tệp...</strong> và <strong>Lưu tệp...</strong> để nạp hoặc xuất danh sách từ tệp văn bản khác.</li>
+        <li><strong>Giữ nguyên từ gõ tắt một lần.</strong> Giữ phím <kbd>Shift</kbd> khi nhấn <kbd>Space</kbd> hoặc <kbd>Enter</kbd> ngay sau từ gõ tắt để không thay thế từ đó.</li>
+      </ul>
+
+      <h3 id="cong-cu-chuyen-ma">4.4 Công cụ chuyển mã</h3>
+      <p>Mở <strong>Công cụ chuyển mã</strong> từ nút ở Bảng điều khiển, menu khay hệ thống hoặc tổ hợp phím <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd>. Công cụ này chuyển giữa 15 bảng mã nguồn và 16 bảng mã đích.</p>
+      <ul>
+        <li><strong>Chọn bảng mã.</strong> Chọn bảng mã ở hai ô <strong>Nguồn</strong> và <strong>Đích</strong>, hoặc nhấn <strong>Đảo bảng mã</strong> để hoán đổi nhanh hai ô này. Nút đảo tự xử lý tương ứng giữa mục Unicode dựng sẵn và mục <code>Unicode (Composite - To hop)</code>.</li>
+        <li><strong>Sang chữ hoa</strong> và <strong>Sang chữ thường.</strong> Đổi toàn bộ chữ cái sau khi chuyển mã thành chữ in hoa hoặc chữ in thường.</li>
+        <li><strong>Loại bỏ dấu.</strong> Đưa các chữ có dấu thanh, dấu mũ, dấu móc, dấu trăng và chữ <code>đ</code> về chữ cái ASCII không dấu.</li>
+        <li><strong>Không dùng rich text.</strong> Xử lý nội dung như văn bản thuần và bỏ qua định dạng Rich Text.</li>
+        <li><strong>Dùng ít font nhất.</strong> Quy đổi mọi phông chữ trong Rich Text về một phông đại diện của bảng mã đích như <code>.VnTime</code>, <code>VNI-Times</code>, <code>VPS Times</code> hoặc <code>Times New Roman</code>.</li>
+      </ul>
+      <p>Bạn dùng công cụ này theo một trong hai cách sau:</p>
+      <ul>
+        <li><strong>Chuyển mã nội dung clipboard.</strong> Sao chép văn bản cần đổi bằng <kbd>Ctrl</kbd>+<kbd>C</kbd>, chọn ô <strong>Chuyển mã clipboard</strong>, nhấn <strong>Chuyển mã</strong> rồi dán kết quả bằng <kbd>Ctrl</kbd>+<kbd>V</kbd>. Để chuyển mã nhanh khi đã chọn sẵn bảng mã Nguồn và Đích, nhấn <kbd>Ctrl</kbd>+<kbd>C</kbd>, rồi nhấn <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd>, rồi nhấn <kbd>Ctrl</kbd>+<kbd>V</kbd>.</li>
+        <li><strong>Chuyển mã tệp văn bản.</strong> Bỏ chọn ô <strong>Chuyển mã clipboard</strong>, chọn tệp <code>.txt</code> hoặc <code>.rtf</code> ở hai ô <strong>Nguồn</strong> và <strong>Đích</strong> rồi nhấn <strong>Chuyển mã</strong>. Nếu muốn ghi đè, chọn tệp đích trùng với tệp nguồn. Với tệp <code>.rtf</code>, NeoUnikey giữ nguyên bảng màu, bảng kiểu và cập nhật tên phông, thẻ <code>\fcharset</code> và thẻ <code>\ansicpg</code> sang bảng mã đích.</li>
+      </ul>
+
+      <h3 id="sua-loi-tu-dien">4.5 Hộp thoại sửa lỗi tự điền</h3>
+      <p>Nhấn nút <strong>Cấu hình danh sách...</strong> trong nhóm <strong>Sửa lỗi tự điền</strong> để mở hộp thoại này. Trên thanh địa chỉ trình duyệt hoặc bảng tính Excel, phần mềm tự điền và bôi đen phần gợi ý ngay sau con trỏ. Khi bộ gõ gửi phím <kbd>Backspace</kbd> để sửa dấu tiếng Việt, thao tác đó có thể xóa nhầm phần gợi ý thay vì ký tự vừa gõ. Với các tiến trình nằm trong danh sách sửa lỗi, NeoUnikey chèn rồi xóa ký tự đệm <code>U+00B7</code> trước khi thay chữ để hủy phần gợi ý đang bôi đen.</p>
+      <p>Danh sách mặc định gồm <code>FIREFOX.EXE</code>, <code>EXCEL.EXE</code>, <code>CHROME.EXE</code>, <code>IEXPLORE.EXE</code>, <code>MICROSOFTEDGE.EXE</code>, <code>OPERA.EXE</code> và <code>MSEDGE.EXE</code>. Nhập tên tệp <code>.exe</code> không chứa dấu phẩy và không phân biệt chữ hoa chữ thường, hoặc nhấn nút duyệt tệp để chọn, rồi nhấn <strong>Thêm</strong>, <strong>Xóa</strong> hoặc <strong>Mặc định</strong>.</p>
+
+      <h3 id="phim-nong">4.6 Các phím nóng</h3>
+      <table>
+        <caption>Bảng 5. Danh sách phím nóng trong NeoUnikey.</caption>
+        <thead>
+          <tr>
+            <th>Phím</th>
+            <th>Chức năng</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Phím chuyển, mặc định là <kbd>Ctrl</kbd>+<kbd>Shift</kbd></td>
+            <td>Chuyển qua lại giữa chế độ tiếng Việt và chế độ tiếng Anh.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F1</kbd></td>
+            <td>Chọn bảng mã Unicode.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F2</kbd></td>
+            <td>Chọn bảng mã TCVN3 (ABC).</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F3</kbd></td>
+            <td>Chọn bảng mã VNI Windows.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd></td>
+            <td>Chọn bảng mã VIQR.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F5</kbd></td>
+            <td>Mở cửa sổ Bảng điều khiển.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd></td>
+            <td>Mở cửa sổ Công cụ chuyển mã.</td>
+          </tr>
+          <tr>
+            <td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd></td>
+            <td>Chuyển mã nội dung clipboard theo bảng mã và tùy chọn đã lưu.</td>
+          </tr>
+          <tr>
+            <td>Nhấn và thả riêng phím <kbd>Shift</kbd></td>
+            <td>Khôi phục phím gốc cho từ đang gõ khi đang bật tùy chọn <strong>Tự động khôi phục từ sai</strong>.</td>
+          </tr>
+          <tr>
+            <td>Nhấn và thả riêng phím <kbd>Ctrl</kbd></td>
+            <td>Xóa bộ đệm từ hiện tại để các phím sau không ghép dấu vào chữ đã gõ trước đó.</td>
+          </tr>
+          <tr>
+            <td><kbd>Shift</kbd>+<kbd>Space</kbd> hoặc <kbd>Shift</kbd>+<kbd>Enter</kbd></td>
+            <td>Giữ nguyên từ vừa gõ mà không thay bằng cụm gõ tắt.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="emacs-vim">
+      <h2>5. Dùng NeoUnikey với Emacs và gVim</h2>
+      <p>Các bản Emacs và gVim mới trên Windows nhận trực tiếp bảng mã Unicode mặc định. Nếu dùng cấu hình gốc Unix yêu cầu luồng byte UTF-8, hãy chọn bảng mã X UTF-8 trong NeoUnikey và chỉnh cấu hình tương ứng:</p>
+      <ul>
+        <li>Với Emacs, đặt <code>keyboard-coding-system</code> thành <code>utf-8</code> bằng tổ hợp phím <kbd>C-x</kbd> <kbd>RET</kbd> <kbd>k</kbd> rồi gõ <code>utf-8</code> cho phiên hiện tại, hoặc lưu lâu dài qua lệnh <kbd>M-x</kbd> <code>customize</code> trong mục Keyboard Coding System thuộc nhóm Environment, I18n, Mule.</li>
+        <li>Với gVim, thêm dòng sau vào tệp cấu hình <code>_vimrc</code>:</li>
+      </ul>
+      <pre><code>set encoding=utf-8</code></pre>
+    </section>
+
+    <section id="chu-y-faq">
+      <h2>6. Xử lý sự cố thường gặp</h2>
+      <dl>
+        <dt>Không gõ được tiếng Việt trong Task Manager, Terminal hoặc ứng dụng chạy quyền quản trị.</dt>
+        <dd>Windows chặn chương trình ở quyền thường gửi phím vào cửa sổ có quyền quản trị theo cơ chế UIPI. Hãy bật <strong>Chạy với quyền admin</strong> trong Bảng điều khiển và xác nhận khởi động lại qua Task Scheduler, xem tại <a href="#cau-hinh-va-admin">Mục 1.2</a>.</dd>
+
+        <dt>Bị nhảy chữ, mất chữ hoặc lặp chữ trên thanh địa chỉ trình duyệt hay trong Excel.</dt>
+        <dd>Mở <a href="#sua-loi-tu-dien">hộp thoại sửa lỗi tự điền</a> qua nút <strong>Cấu hình danh sách...</strong> và kiểm tra tên tệp <code>.exe</code> của ứng dụng đã có trong danh sách hay chưa.</dd>
+
+        <dt>Ứng dụng không nhận chữ Unicode hoặc bị sai dấu khi gõ.</dt>
+        <dd>Hãy bật tùy chọn <strong>Luôn sử dụng clipboard cho unicode</strong> trong nhóm <strong>Tùy chọn nâng cao</strong>. Khi bật mục này, thao tác gõ tiếng Việt sẽ ghi đè nội dung clipboard hiện tại.</dd>
+
+        <dt>Hay bị bỏ dấu nhầm khi gõ tiếng Anh hoặc viết mã.</dt>
+        <dd>Hãy bật cả <strong>Bật kiểm tra chính tả</strong> và <strong>Tự động khôi phục từ sai</strong>. Chuyển sang <a href="#simple-telex">kiểu gõ Telex giản lược</a> và bật <strong>Bật/Tắt theo từng ứng dụng</strong> nếu hay viết mã, xem thêm tại <a href="#go-xen-ke">Mục 3.8</a>.</dd>
+
+        <dt>Vị trí dấu thanh trên <code>oa</code>, <code>oe</code>, <code>uy</code> không đúng thói quen như <code>hòa</code> và <code>hoà</code>.</dt>
+        <dd>Bật hoặc tắt tùy chọn <strong>Đặt dấu oà, uý (thay vì òa, úy)</strong> trong nhóm <strong>Tùy chọn nâng cao</strong> để đổi giữa hai quy tắc bỏ dấu.</dd>
+
+        <dt>Tổ hợp <kbd>Ctrl</kbd>+<kbd>Shift</kbd> trùng với phím tắt phần mềm khác hoặc phím đổi bố cục bàn phím Windows.</dt>
+        <dd>Đổi mục <strong>Phím chuyển</strong> trong nhóm <strong>Điều khiển</strong> sang tổ hợp khác như <kbd>Alt</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Alt</kbd> hoặc <kbd>Win</kbd>+<kbd>Shift</kbd>.</dd>
+      </dl>
+    </section>
+
+    <section id="thong-tin">
+      <h2>7. Thông tin và cảm ơn</h2>
+      <ul>
+        <li>NeoUnikey do Josh Matthew phát triển và giữ bản quyền năm 2026. Đây là dự án độc lập, không liên kết với UniKey.</li>
+        <li>Chương trình phát hành theo giấy phép ISC, xem toàn văn trong tệp <code>LICENSE</code>.</li>
+        <li>Mã nguồn và trang báo lỗi đặt tại <a href="https://github.com/joshrye/neounikey">https://github.com/joshrye/neounikey</a>.</li>
+      </ul>
+      <p>Xin cảm ơn Phạm Kim Long, tác giả của UniKey. NeoUnikey dùng bảng mã, quy tắc bỏ dấu và bố cục giao diện từ UniKeyNT 4.6 RC2 của Phạm Kim Long.</p>
+    </section>
+  </main>
+
+  <hr>
+
+  <footer>
+    <p>NeoUnikey phát hành theo giấy phép ISC tại <a href="https://github.com/joshrye/neounikey">github.com/joshrye/neounikey</a>.</p>
+  </footer>
+</body>
+</html>
