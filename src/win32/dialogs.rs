@@ -1488,7 +1488,6 @@ pub fn show_config_dialog() {
         cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 514, 96, 28, IDC_HELP, icons::HELP);
         cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 514, 96, 28, IDC_ABOUT, icons::INFO);
         cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 514, 96, 28, IDC_DEFAULT, icons::REFRESH);
-        cb.add("STATIC", "https://www.unikey.org", SS_LEFT, 0, 354, 520, 134, 20, 0);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
