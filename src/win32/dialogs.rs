@@ -34,7 +34,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
-    BringWindowToTop, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
     CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL,
     DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
     ES_CENTER,
@@ -44,11 +44,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
     PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
     WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE,
     WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_SETFONT, WM_SETICON, WM_SYSCHAR,
     WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
     WS_VSCROLL,
 };
 
@@ -301,6 +301,17 @@ fn ui_lock() -> &'static Mutex<UiState> {
     })
 }
 
+fn dialog_ctx(ui: &UiState, kind: DialogKind) -> &DialogCtx {
+    match kind {
+        DialogKind::Config => &ui.config,
+        DialogKind::Toolkit => &ui.toolkit,
+        DialogKind::Macro => &ui.macro_dlg,
+        DialogKind::Quirk => &ui.quirk,
+        DialogKind::KeyMap => &ui.keymap,
+        DialogKind::About => &ui.about,
+    }
+}
+
 fn dialog_ctx_mut(ui: &mut UiState, kind: DialogKind) -> &mut DialogCtx {
     match kind {
         DialogKind::Config => &mut ui.config,
@@ -312,11 +323,34 @@ fn dialog_ctx_mut(ui: &mut UiState, kind: DialogKind) -> &mut DialogCtx {
     }
 }
 
-fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
+fn dialog_class_name(kind: DialogKind) -> &'static str {
+    match kind {
+        DialogKind::Config => "NeoUnikeyConfigDlg",
+        DialogKind::Toolkit => "NeoUnikeyToolkitDlg",
+        DialogKind::Macro => "NeoUnikeyMacroDlg",
+        DialogKind::Quirk => "NeoUnikeyQuirkDlg",
+        DialogKind::KeyMap => "NeoUnikeyKeyMapDlg",
+        DialogKind::About => "NeoUnikeyAboutDlg",
+    }
+}
+
+fn dialog_window_style(kind: DialogKind) -> WINDOW_STYLE {
+    let base = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    match kind {
+        DialogKind::Config => base | WS_MINIMIZEBOX,
+        DialogKind::Toolkit
+        | DialogKind::Macro
+        | DialogKind::Quirk
+        | DialogKind::KeyMap
+        | DialogKind::About => base,
+    }
+}
+
+fn dialog_size(kind: DialogKind, expanded: bool) -> (i32, i32) {
     match kind {
         DialogKind::Config => (
             CONFIG_W,
-            if ui.pref.dialog_expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
+            if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
         ),
         DialogKind::Toolkit => (TOOLKIT_W, TOOLKIT_H),
         DialogKind::Macro => (MACRO_W, MACRO_H),
@@ -324,6 +358,10 @@ fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
         DialogKind::KeyMap => (KEYMAP_W, KEYMAP_H),
         DialogKind::About => (ABOUT_W, ABOUT_H),
     }
+}
+
+fn dialog_client_size(ui: &UiState, kind: DialogKind) -> (i32, i32) {
+    dialog_size(kind, ui.pref.dialog_expanded)
 }
 
 fn scale_px(px: i32, dpi: u32) -> i32 {
@@ -423,12 +461,12 @@ fn register_class(name: &str, proc: WNDPROC, with_app_icon: bool) {
 }
 
 fn register_dialog_classes() {
-    register_class("NeoUnikeyConfigDlg", Some(config_wnd_proc), true);
-    register_class("NeoUnikeyToolkitDlg", Some(toolkit_wnd_proc), true);
-    register_class("NeoUnikeyMacroDlg", Some(macro_wnd_proc), true);
-    register_class("NeoUnikeyQuirkDlg", Some(quirk_wnd_proc), true);
-    register_class("NeoUnikeyKeyMapDlg", Some(keymap_wnd_proc), true);
-    register_class("NeoUnikeyAboutDlg", Some(about_wnd_proc), false);
+    register_class(dialog_class_name(DialogKind::Config), Some(config_wnd_proc), true);
+    register_class(dialog_class_name(DialogKind::Toolkit), Some(toolkit_wnd_proc), true);
+    register_class(dialog_class_name(DialogKind::Macro), Some(macro_wnd_proc), true);
+    register_class(dialog_class_name(DialogKind::Quirk), Some(quirk_wnd_proc), true);
+    register_class(dialog_class_name(DialogKind::KeyMap), Some(keymap_wnd_proc), true);
+    register_class(dialog_class_name(DialogKind::About), Some(about_wnd_proc), false);
 }
 
 fn center_window(w: i32, h: i32, dpi: u32) -> (i32, i32) {
@@ -441,19 +479,18 @@ fn create_dialog_window(
     cls_name: &str,
     title: &str,
     style: WINDOW_STYLE,
-    ex_style: WINDOW_EX_STYLE,
     client_w: i32,
     client_h: i32,
 ) -> (HWND, u32, HFONT) {
     let dpi = system_dpi();
     // Created hidden so dark-mode styling and DPI sizing apply before the first paint.
-    let (w, h) = window_size_for_client(style, ex_style, client_w, client_h, dpi);
+    let (w, h) = window_size_for_client(style, 0, client_w, client_h, dpi);
     let (x, y) = center_window(w, h, dpi);
     let cls = to_wide(cls_name);
     let title = to_wide(title);
     let hwnd = unsafe {
         CreateWindowExW(
-            ex_style,
+            0,
             cls.as_ptr(),
             title.as_ptr(),
             style,
@@ -473,6 +510,40 @@ fn create_dialog_window(
         create_ui_font(-scale_px(UI_FONT_HEIGHT_96, dpi), false)
     };
     (hwnd, dpi, font)
+}
+
+fn open_dialog<F>(kind: DialogKind, build: F)
+where
+    F: FnOnce(HWND, &mut CtrlBuilder, &UserPref),
+{
+    let existing = {
+        let ui = ui_lock().lock().unwrap();
+        dialog_ctx(&ui, kind).hwnd
+    };
+    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+        unsafe { ShowWindow(existing, SW_SHOW) };
+        crate::win32::bring_window_to_front(existing);
+        return;
+    }
+    let pref = hooks::get_pref_snapshot();
+    let title = match kind {
+        DialogKind::Config => main_window_title(admin::is_elevated()),
+        _ => dialog_title(kind, pref.viet_gui).unwrap(),
+    };
+    let (client_w, client_h) = dialog_size(kind, pref.dialog_expanded);
+    let (hwnd, dpi, font) = create_dialog_window(
+        dialog_class_name(kind),
+        title,
+        dialog_window_style(kind),
+        client_w,
+        client_h,
+    );
+    if hwnd.is_null() {
+        return;
+    }
+    let mut cb = CtrlBuilder::new(hwnd, font, dpi, pref.viet_gui);
+    build(hwnd, &mut cb, &pref);
+    finalize_dialog(hwnd, kind, cb);
 }
 
 unsafe fn set_button_icon(
@@ -1286,37 +1357,14 @@ fn exe_file_filters(vi: bool) -> [(&'static str, &'static str); 2] {
 // ============================================================================
 
 pub fn show_config_dialog() {
-    let (existing, pref) = {
-        let ui = ui_lock().lock().unwrap();
-        (ui.config.hwnd, ui.pref.clone())
-    };
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
-        unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-            BringWindowToTop(existing);
+    open_dialog(DialogKind::Config, |hwnd, cb, pref| {
+        let expanded = pref.dialog_expanded;
+        let vi = pref.viet_gui;
+        {
+            let mut ui = ui_lock().lock().unwrap();
+            ui.hotkey_key_vk = pref.switch_hotkey.key_vk;
         }
-        return;
-    }
-    let expanded = pref.dialog_expanded;
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyConfigDlg",
-        main_window_title(admin::is_elevated()),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        0,
-        CONFIG_W,
-        if expanded { CONFIG_H_EXPANDED } else { CONFIG_H_CONTRACTED },
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    {
-        let mut ui = ui_lock().lock().unwrap();
-        ui.hotkey_key_vk = pref.switch_hotkey.key_vk;
-    }
-    let vi = pref.viet_gui;
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
+        unsafe {
         cb.add_tr("BUTTON", "Điều khiển", "Settings", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 358, 110, 0);
         cb.add_tr("STATIC", "Bảng mã:", "Character set:", SS_LEFT, 0, 22, 34, 90, 20, 0);
         let cb_cs = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 114, 30, 246, 220, IDC_CODETABLE);
@@ -1432,8 +1480,8 @@ pub fn show_config_dialog() {
         EnableWindow(get_dlg_item(hwnd, IDC_AUTO_RESTORE), i32::from(pref.spell_check_enabled));
         EnableWindow(get_dlg_item(hwnd, IDC_ALWAYS_MACRO), i32::from(pref.macro_enabled));
         EnableWindow(get_dlg_item(hwnd, IDC_KEYMAP_BTN), i32::from(pref.input_method == InputMethodId::UserDefined as i32));
-    }
-    finalize_dialog(hwnd, DialogKind::Config, cb);
+        }
+    });
 }
 
 unsafe extern "system" fn hotkey_edit_subclass(
@@ -1771,32 +1819,8 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 // ============================================================================
 
 pub fn show_toolkit_dialog() {
-    let (existing, pref) = {
-        let ui = ui_lock().lock().unwrap();
-        (ui.toolkit.hwnd, ui.pref.clone())
-    };
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+    open_dialog(DialogKind::Toolkit, |hwnd, cb, pref| {
         unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-            BringWindowToTop(existing);
-        }
-        return;
-    }
-    let vi = pref.viet_gui;
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyToolkitDlg",
-        dialog_title(DialogKind::Toolkit, vi).unwrap(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        0,
-        TOOLKIT_W,
-        TOOLKIT_H,
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
         cb.add_tr("BUTTON", "Bảng mã", "Character set", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 260, 122, 0);
         cb.add_tr("STATIC", "Nguồn:", "Source:", SS_LEFT, 0, 22, 34, 68, 20, 0);
         let cb_src = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 96, 30, 166, 200, IDC_TK_SRC);
@@ -1837,9 +1861,9 @@ pub fn show_toolkit_dialog() {
         cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
 
         set_toolkit_file_controls_enabled(hwnd, !pref.clipboard_convert);
-    }
-    ui_lock().lock().unwrap().tk_swap_to_composite = false;
-    finalize_dialog(hwnd, DialogKind::Toolkit, cb);
+        }
+        ui_lock().lock().unwrap().tk_swap_to_composite = false;
+    });
 }
 
 unsafe fn set_toolkit_file_controls_enabled(hwnd: HWND, enabled: bool) {
@@ -2048,36 +2072,11 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
 // ============================================================================
 
 pub fn show_macro_dialog() {
-    let existing = ui_lock().lock().unwrap().macro_dlg.hwnd;
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+    open_dialog(DialogKind::Macro, |hwnd, cb, pref| {
+        let mut mt = MacroTable::new();
+        let _ = mt.load_from_file(&default_macro_path());
+        ui_lock().lock().unwrap().macro_edit = mt;
         unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-            BringWindowToTop(existing);
-        }
-        return;
-    }
-    let mut mt = MacroTable::new();
-    let _ = mt.load_from_file(&default_macro_path());
-    let pref = {
-        let mut ui = ui_lock().lock().unwrap();
-        ui.macro_edit = mt;
-        ui.pref.clone()
-    };
-    let vi = pref.viet_gui;
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyMacroDlg",
-        dialog_title(DialogKind::Macro, vi).unwrap(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        0,
-        MACRO_W,
-        MACRO_H,
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
         cb.add_tr("STATIC", "Thay thế:", "Replace:", SS_LEFT, 0, 12, 10, 80, 18, 0);
         cb.add_tr("STATIC", "Bằng:  (Unicode)", "With:  (Unicode)", SS_LEFT, 0, 104, 10, 260, 18, 0);
         let mc_key = cb.add("EDIT", "", ES_AUTOHSCROLL as WINDOW_STYLE | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 30, 84, 22, IDC_MC_KEY);
@@ -2101,8 +2100,8 @@ pub fn show_macro_dialog() {
         cb.add_tr("BUTTON", "Tự động viết hoa theo chữ gõ tắt", "Auto upcase according to case of macro", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 12, 258, 440, 20, IDC_MC_AUTOUP);
         set_chk(hwnd, IDC_MC_AUTOUP, pref.auto_upcase_macro);
         refresh_macro_list(hwnd);
-    }
-    finalize_dialog(hwnd, DialogKind::Macro, cb);
+        }
+    });
 }
 
 unsafe fn refresh_macro_list(hwnd: HWND) {
@@ -2265,31 +2264,9 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 // ============================================================================
 
 pub fn show_quirk_dialog() {
-    let existing = ui_lock().lock().unwrap().quirk.hwnd;
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+    open_dialog(DialogKind::Quirk, |hwnd, cb, pref| {
+        ui_lock().lock().unwrap().quirk_edit = normalize_quirk_processes(&pref.quirk_processes);
         unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-            BringWindowToTop(existing);
-        }
-        return;
-    }
-    let pref = hooks::get_pref_snapshot();
-    ui_lock().lock().unwrap().quirk_edit = normalize_quirk_processes(&pref.quirk_processes);
-    let vi = pref.viet_gui;
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyQuirkDlg",
-        dialog_title(DialogKind::Quirk, vi).unwrap(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        0,
-        QUIRK_W,
-        QUIRK_H,
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
         cb.add_tr(
             "STATIC",
             "Tên tiến trình (.exe) cần áp dụng sửa lỗi tự hoàn thành:",
@@ -2358,8 +2335,8 @@ pub fn show_quirk_dialog() {
         cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 128, 94, 26, IDC_QK_DEL, icons::DELETE);
         cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 190, 94, 26, IDC_QK_DEFAULT, icons::REFRESH);
         refresh_quirk_list(hwnd);
-    }
-    finalize_dialog(hwnd, DialogKind::Quirk, cb);
+        }
+    });
 }
 
 unsafe fn refresh_quirk_list(hwnd: HWND) {
@@ -2569,32 +2546,12 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
 // ============================================================================
 
 pub fn show_keymap_dialog() {
-    let existing = ui_lock().lock().unwrap().keymap.hwnd;
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
+    open_dialog(DialogKind::KeyMap, |hwnd, cb, pref| {
+        let entries = load_keymap_file(&default_keymap_path())
+            .unwrap_or_else(|_| builtin_keymap_entries(InputMethodId::Telex));
+        ui_lock().lock().unwrap().keymap_edit = entries;
+        let vi = pref.viet_gui;
         unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-            BringWindowToTop(existing);
-        }
-        return;
-    }
-    let entries = load_keymap_file(&default_keymap_path())
-        .unwrap_or_else(|_| builtin_keymap_entries(InputMethodId::Telex));
-    ui_lock().lock().unwrap().keymap_edit = entries;
-    let vi = ui_vi();
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyKeyMapDlg",
-        dialog_title(DialogKind::KeyMap, vi).unwrap(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        0,
-        KEYMAP_W,
-        KEYMAP_H,
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
         cb.add_tr("BUTTON", "Kiểu gõ có sẵn", "Built-in input methods", BS_GROUPBOX as WINDOW_STYLE, 0, 12, 10, 340, 56, 0);
         cb.add_tr("BUTTON", "Nạp kiểu gõ này", "Load this method", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 22, 32, 120, 24, IDC_KM_LOAD_BUILTIN);
         let cb_bi = cb.add("COMBOBOX", "", CBS_DROPDOWNLIST as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, 0, 152, 32, 188, 160, IDC_KM_BUILTIN);
@@ -2628,8 +2585,8 @@ pub fn show_keymap_dialog() {
         cb.add_with_icon_tr("BUTTON", "Chuyển lên", "Move up", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 392, 122, 26, IDC_KM_UP, icons::UP);
         cb.add_with_icon_tr("BUTTON", "Chuyển xuống", "Move down", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 146, 392, 122, 26, IDC_KM_DOWN, icons::DOWN);
         refresh_keymap_list(hwnd);
-    }
-    finalize_dialog(hwnd, DialogKind::KeyMap, cb);
+        }
+    });
 }
 
 unsafe fn refresh_keymap_list(hwnd: HWND) {
@@ -2831,28 +2788,7 @@ unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 // ============================================================================
 
 pub fn show_about_dialog() {
-    let existing = ui_lock().lock().unwrap().about.hwnd;
-    if !existing.is_null() && unsafe { IsWindow(existing) != 0 } {
-        unsafe {
-            ShowWindow(existing, SW_SHOW);
-            SetForegroundWindow(existing);
-        }
-        return;
-    }
-    let vi = ui_vi();
-    let (hwnd, dpi, font) = create_dialog_window(
-        "NeoUnikeyAboutDlg",
-        dialog_title(DialogKind::About, vi).unwrap(),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-        WS_EX_DLGMODALFRAME,
-        ABOUT_W,
-        ABOUT_H,
-    );
-    if hwnd.is_null() {
-        return;
-    }
-    let mut cb = CtrlBuilder::new(hwnd, font, dpi, vi);
-    unsafe {
+    open_dialog(DialogKind::About, |_hwnd, cb, _pref| unsafe {
         cb.add("STATIC", concat!("NeoUnikey ", env!("CARGO_PKG_VERSION")), SS_LEFT, 0, ABOUT_TEXT_X, 18, ABOUT_TEXT_W, 20, 0);
         cb.add_tr("STATIC", "Bộ gõ tiếng Việt cho Windows", "Vietnamese Input Method for Windows", SS_LEFT, 0, ABOUT_TEXT_X, 38, ABOUT_TEXT_W, 20, 0);
         cb.add_tr("STATIC", "Viết lại từ UniKey 4.6 RC2.", "Rewritten from UniKey 4.6 RC2.", SS_LEFT, 0, 18, 70, 374, 20, 0);
@@ -2861,8 +2797,7 @@ pub fn show_about_dialog() {
         cb.add_tr("STATIC", "Miễn phí và mã nguồn mở. Xem giấy phép trong tệp LICENSE.", "Free and open source. See LICENSE for license terms.", SS_LEFT, 0, 18, 142, 374, 20, 0);
         cb.add_tr("STATIC", "Xin cảm ơn Phạm Kim Long, tác giả của UniKey.", "Thanks to Pham Kim Long, the author of UniKey.", SS_LEFT, 0, 18, 162, 374, 20, 0);
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 162, 198, 86, 26, IDC_CLOSE, icons::CHECK_MARK);
-    }
-    finalize_dialog(hwnd, DialogKind::About, cb);
+    });
 }
 
 unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -3549,5 +3484,73 @@ mod tests {
             vec![("sentinel_key".to_string(), "sentinel value".to_string())]
         );
         assert_eq!(keymap_items, vec![(b'Z', 1)]);
+    }
+
+    #[test]
+    fn open_dialog_reuses_existing_window_without_rebuilding_and_omits_dlgmodalframe() {
+        let _guard = test_ui_guard();
+        let make_msg_window = || unsafe {
+            let h = CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                10,
+                10,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance(),
+                ptr::null(),
+            );
+            assert!(!h.is_null());
+            h
+        };
+        for kind in [
+            DialogKind::Config,
+            DialogKind::Toolkit,
+            DialogKind::Macro,
+            DialogKind::Quirk,
+            DialogKind::KeyMap,
+            DialogKind::About,
+        ] {
+            let dummy = make_msg_window();
+            let prev = {
+                let mut ui = ui_lock().lock().unwrap();
+                std::mem::replace(&mut super::dialog_ctx_mut(&mut ui, kind).hwnd, dummy)
+            };
+            let mut built = false;
+            super::open_dialog(kind, |_hwnd, _cb, _pref| {
+                built = true;
+            });
+            {
+                let mut ui = ui_lock().lock().unwrap();
+                super::dialog_ctx_mut(&mut ui, kind).hwnd = prev;
+            }
+            unsafe { DestroyWindow(dummy) };
+            assert!(
+                !built,
+                "expected existing window reuse for {}",
+                super::dialog_class_name(kind)
+            );
+        }
+
+        let (hwnd, _dpi, font) = super::create_dialog_window(
+            "STATIC",
+            "test",
+            super::dialog_window_style(DialogKind::About),
+            super::ABOUT_W,
+            super::ABOUT_H,
+        );
+        assert!(!hwnd.is_null());
+        let ex_style = unsafe { super::GetWindowLongPtrW(hwnd, super::GWL_EXSTYLE) } as u32;
+        unsafe {
+            DestroyWindow(hwnd);
+            if !font.is_null() {
+                super::DeleteObject(font);
+            }
+        }
+        assert_eq!(ex_style & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME, 0);
     }
 }
