@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_COMMAND, WM_CUT, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_GETDLGCODE,
     WM_KEYDOWN, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_SETFONT, WM_SETICON, WM_SYSCHAR,
     WM_SYSDEADCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_EX_DLGMODALFRAME, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
     WS_VSCROLL,
 };
 
@@ -349,6 +349,18 @@ fn dialog_window_style(kind: DialogKind) -> WINDOW_STYLE {
     }
 }
 
+fn dialog_window_ex_style(kind: DialogKind) -> WINDOW_EX_STYLE {
+    match kind {
+        // WS_EX_DLGMODALFRAME suppresses the default placeholder title-bar icon when hIcon/hIconSm are null.
+        DialogKind::About => WS_EX_DLGMODALFRAME,
+        DialogKind::Config
+        | DialogKind::Toolkit
+        | DialogKind::Macro
+        | DialogKind::Quirk
+        | DialogKind::KeyMap => 0,
+    }
+}
+
 fn dialog_default_button_id(kind: DialogKind) -> usize {
     match kind {
         DialogKind::Toolkit => IDC_TK_CONVERT,
@@ -523,18 +535,19 @@ fn create_dialog_window(
     cls_name: &str,
     title: &str,
     style: WINDOW_STYLE,
+    ex_style: WINDOW_EX_STYLE,
     client_w: i32,
     client_h: i32,
 ) -> (HWND, u32, HFONT) {
     let dpi = system_dpi();
     // Created hidden so dark-mode styling and DPI sizing apply before the first paint.
-    let (w, h) = window_size_for_client(style, 0, client_w, client_h, dpi);
+    let (w, h) = window_size_for_client(style, ex_style, client_w, client_h, dpi);
     let (x, y) = center_window(w, h, dpi);
     let cls = to_wide(cls_name);
     let title = to_wide(title);
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            ex_style,
             cls.as_ptr(),
             title.as_ptr(),
             style,
@@ -579,6 +592,7 @@ where
         dialog_class_name(kind),
         title,
         dialog_window_style(kind),
+        dialog_window_ex_style(kind),
         client_w,
         client_h,
     );
@@ -3496,7 +3510,7 @@ mod tests {
     }
 
     #[test]
-    fn open_dialog_reuses_existing_window_without_rebuilding_and_omits_dlgmodalframe() {
+    fn open_dialog_reuses_existing_window_and_hides_about_title_bar_icon() {
         let _guard = test_ui_guard();
         let make_msg_window = || unsafe {
             let h = CreateWindowExW(
@@ -3545,22 +3559,55 @@ mod tests {
             );
         }
 
-        let (hwnd, _dpi, font) = super::create_dialog_window(
-            "STATIC",
-            "test",
-            super::dialog_window_style(DialogKind::About),
-            super::ABOUT_W,
-            super::ABOUT_H,
-        );
-        assert!(!hwnd.is_null());
-        let ex_style = unsafe { super::GetWindowLongPtrW(hwnd, super::GWL_EXSTYLE) } as u32;
-        unsafe {
-            DestroyWindow(hwnd);
-            if !font.is_null() {
-                super::DeleteObject(font);
+        for (kind, expect_modal_frame) in [
+            (DialogKind::About, true),
+            (DialogKind::Config, false),
+            (DialogKind::Toolkit, false),
+            (DialogKind::Macro, false),
+            (DialogKind::Quirk, false),
+            (DialogKind::KeyMap, false),
+        ] {
+            let (client_w, client_h) = super::dialog_size(kind, false);
+            let (hwnd, _dpi, font) = super::create_dialog_window(
+                "STATIC",
+                "test",
+                super::dialog_window_style(kind),
+                super::dialog_window_ex_style(kind),
+                client_w,
+                client_h,
+            );
+            assert!(!hwnd.is_null());
+            let ex_style = unsafe { super::GetWindowLongPtrW(hwnd, super::GWL_EXSTYLE) } as u32;
+            unsafe {
+                DestroyWindow(hwnd);
+                if !font.is_null() {
+                    super::DeleteObject(font);
+                }
             }
+            let has_modal_frame =
+                (ex_style & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME) != 0;
+            assert_eq!(
+                has_modal_frame,
+                expect_modal_frame,
+                "unexpected WS_EX_DLGMODALFRAME for {}",
+                super::dialog_class_name(kind)
+            );
         }
-        assert_eq!(ex_style & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME, 0);
+
+        super::register_dialog_classes();
+        let mut wc = super::WNDCLASSEXW::default();
+        wc.cbSize = std::mem::size_of::<super::WNDCLASSEXW>() as u32;
+        let cls = to_wide(super::dialog_class_name(DialogKind::About));
+        let ok = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetClassInfoExW(
+                instance(),
+                cls.as_ptr(),
+                &mut wc,
+            )
+        };
+        assert_ne!(ok, 0);
+        assert!(wc.hIcon.is_null());
+        assert!(wc.hIconSm.is_null());
     }
 
     #[test]
