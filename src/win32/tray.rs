@@ -169,7 +169,7 @@ pub fn show_context_menu(hwnd: HWND, pref: &UserPref) {
         let chk = |cond: bool| if cond { MF_CHECKED } else { MF_UNCHECKED };
 
         add_icon(menu, MF_STRING, IDM_HELP, if vi { "Hướng dẫn" } else { "Help" }, icons::HELP, &mut bitmaps);
-        add_icon(menu, MF_STRING, IDM_TOOLKIT, if vi { "Công cụ...[CS+F6]" } else { "Toolkit...[CS+F6]" }, icons::REPAIR, &mut bitmaps);
+        add_icon(menu, MF_STRING, IDM_TOOLKIT, if vi { "Công cụ chuyển mã...[CS+F6]" } else { "Encoding Converter...[CS+F6]" }, icons::REPAIR, &mut bitmaps);
         add_icon(menu, MF_STRING, IDM_CONVERT_CLIP, if vi { "Chuyển mã nhanh - [CS+F9]" } else { "Convert on the fly - [CS+F9]" }, icons::SWITCH, &mut bitmaps);
         AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
         add(menu, MF_STRING | chk(pref.spell_check_enabled), IDM_TOGGLE_SPELL, if vi { "Bật kiểm tra chính tả" } else { "Enable spell checking" });

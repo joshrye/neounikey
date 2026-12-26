@@ -1130,7 +1130,7 @@ fn ui_vi() -> bool {
 fn dialog_title(kind: DialogKind, vi: bool) -> Option<&'static str> {
     match kind {
         DialogKind::Config => None,
-        DialogKind::Toolkit => Some(if vi { "Công cụ chuyển mã" } else { "UniKey Toolkit" }),
+        DialogKind::Toolkit => Some(if vi { "Công cụ chuyển mã" } else { "Encoding Converter" }),
         DialogKind::Macro => Some(if vi { "Bảng gõ tắt" } else { "Macro Definition" }),
         DialogKind::Quirk => Some(if vi {
             "Sửa lỗi tự điền - Danh sách tiến trình"
@@ -1391,7 +1391,7 @@ pub fn show_config_dialog() {
         // System group
         cb.add_tr("BUTTON", "Hệ thống", "System settings", BS_GROUPBOX as WINDOW_STYLE, 0, 254, 250, 234, 162, 0);
         cb.add_tr("BUTTON", "Bật hộp thoại khi khởi động", "Show this dialog box at startup", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 272, 216, 20, IDC_SHOW_DLG);
-        cb.add_tr("BUTTON", "Khởi động cùng Windows", "Auto-run UniKey at boot time", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
+        cb.add_tr("BUTTON", "Khởi động cùng Windows", "Autostart", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 294, 216, 20, IDC_AUTO_START);
         cb.add_tr("BUTTON", "Chạy với quyền admin", "Run as admin", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 316, 216, 20, IDC_RUN_AS_ADMIN);
         cb.add_tr("BUTTON", "Bật/Tắt theo từng ứng dụng", "Per-app On/Off Mode", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 338, 216, 20, IDC_PER_APP);
         cb.add("BUTTON", "Giao dien tieng Viet", BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP, 0, 264, 360, 216, 20, IDC_VIET_GUI);
