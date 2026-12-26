@@ -113,6 +113,7 @@ const IDC_VIET_GUI: usize = 1026;
 const IDC_HELP: usize = 1013;
 const IDC_ABOUT: usize = 1008;
 const IDC_DEFAULT: usize = 1019;
+const IDC_TOOLKIT_BTN: usize = 1125;
 
 // Toolkit IDs
 const IDC_TK_SRC: usize = 1045;
@@ -1488,6 +1489,7 @@ pub fn show_config_dialog() {
         cb.add_with_icon_tr("BUTTON", "Hướng dẫn", "Help", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 514, 96, 28, IDC_HELP, icons::HELP);
         cb.add_with_icon_tr("BUTTON", "Thông tin", "About", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 118, 514, 96, 28, IDC_ABOUT, icons::INFO);
         cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 224, 514, 96, 28, IDC_DEFAULT, icons::REFRESH);
+        cb.add_with_icon_tr("BUTTON", "Công cụ chuyển mã", "Encoding Converter", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 330, 514, 158, 28, IDC_TOOLKIT_BTN, icons::REPAIR);
 
         set_chk(hwnd, IDC_FREE_MARKING, pref.free_marking);
         set_chk(hwnd, IDC_MODERN_STYLE, pref.modern_style);
@@ -1707,6 +1709,10 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 IDC_ABOUT => {
                     show_about_dialog();
+                    return 0;
+                }
+                IDC_TOOLKIT_BTN => {
+                    show_toolkit_dialog();
                     return 0;
                 }
                 IDC_HELP => {
