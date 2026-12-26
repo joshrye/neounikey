@@ -35,12 +35,13 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_GROUPBOX, BS_PUSHBUTTON,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL,
-    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL,
-    DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, ES_AUTOHSCROLL,
-    ES_CENTER,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DC_HASDEFID, DI_NORMAL,
+    DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DM_GETDEFID, DefWindowProcW, DestroyIcon, DestroyWindow,
+    DrawIconEx, ES_AUTOHSCROLL, ES_CENTER,
     GWL_EXSTYLE, GWL_STYLE, GetDlgItem, GetParent, GetWindowLongPtrW, HICON, HMENU, ICON_BIG,
-    ICON_SMALL, IDC_ARROW, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
-    LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LBS_USETABSTOPS, LoadCursorW,
+    ICON_SMALL, IDC_ARROW, IDCANCEL, IsDialogMessageW, IsWindow, LB_ADDSTRING, LB_GETCURSEL,
+    LB_RESETCONTENT, LB_SETCURSEL, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+    LBS_USETABSTOPS, LoadCursorW,
     IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_YESNO, MSG,
     PostMessageW, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW,
@@ -87,6 +88,7 @@ const IDC_SW_ALT: usize = 1006;
 const IDC_SW_WIN: usize = 1007;
 const IDC_SW_KEY: usize = 1009;
 const IDC_CLOSE: usize = 1;
+const IDC_CANCEL: usize = IDCANCEL as usize;
 const IDC_EXIT: usize = 1014;
 const IDC_EXPAND: usize = 1023;
 const IDC_FREE_MARKING: usize = 1010;
@@ -137,7 +139,6 @@ const IDC_MC_DEL: usize = 1062;
 const IDC_MC_LOAD_FILE: usize = 1086;
 const IDC_MC_SAVE_FILE: usize = 1087;
 const IDC_MC_AUTOUP: usize = 1046;
-const IDC_MC_CANCEL: usize = 2;
 
 // Autocomplete fix process list dialog IDs
 const IDC_QK_EDIT: usize = 1130;
@@ -146,7 +147,6 @@ const IDC_QK_BROWSE: usize = 1132;
 const IDC_QK_LIST: usize = 1133;
 const IDC_QK_DEL: usize = 1134;
 const IDC_QK_DEFAULT: usize = 1135;
-const IDC_QK_CANCEL: usize = 2;
 
 // KeyMap dialog IDs
 const IDC_KM_BUILTIN: usize = 1096;
@@ -162,7 +162,6 @@ const IDC_KM_DEL: usize = 1098;
 const IDC_KM_DEL_ALL: usize = 1111;
 const IDC_KM_UP: usize = 1107;
 const IDC_KM_DOWN: usize = 1110;
-const IDC_KM_CANCEL: usize = 2;
 
 const UI_FONT_HEIGHT_96: i32 = 12;
 const HOTKEY_SUBCLASS_ID: usize = 0x4E55_484B; // "NUHK"
@@ -343,6 +342,57 @@ fn dialog_window_style(kind: DialogKind) -> WINDOW_STYLE {
         | DialogKind::Quirk
         | DialogKind::KeyMap
         | DialogKind::About => base,
+    }
+}
+
+fn dialog_default_button_id(kind: DialogKind) -> usize {
+    match kind {
+        DialogKind::Toolkit => IDC_TK_CONVERT,
+        DialogKind::Config
+        | DialogKind::Macro
+        | DialogKind::Quirk
+        | DialogKind::KeyMap
+        | DialogKind::About => IDC_CLOSE,
+    }
+}
+
+unsafe fn handle_common_dialog_msg(
+    hwnd: HWND,
+    kind: DialogKind,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> Option<LRESULT> {
+    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+        return Some(res);
+    }
+    if theme::is_theme_change_msg(msg, wp, lp) {
+        theme::refresh_system_theme();
+        refresh_dialog_theme(hwnd, kind);
+        return Some(0);
+    }
+    match msg {
+        DM_GETDEFID => {
+            let def_id = dialog_default_button_id(kind) & 0xFFFF;
+            Some((((DC_HASDEFID as usize) << 16) | def_id) as LRESULT)
+        }
+        WM_COMMAND if (wp & 0xFFFF) == IDC_CANCEL => {
+            unsafe { DestroyWindow(hwnd) };
+            Some(0)
+        }
+        WM_DPICHANGED => Some(handle_dpi_changed(hwnd, kind, wp, lp)),
+        WM_CLOSE => {
+            if matches!(kind, DialogKind::Config) {
+                unsafe { apply_config_from_hwnd(hwnd) };
+            }
+            unsafe { DestroyWindow(hwnd) };
+            Some(0)
+        }
+        WM_DESTROY => {
+            destroy_dialog_ctx(kind);
+            Some(0)
+        }
+        _ => None,
     }
 }
 
@@ -1603,13 +1653,8 @@ fn expand_button_state(expanded: bool, vi: bool) -> (&'static str, char) {
 }
 
 unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::Config, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::Config);
-        return 0;
     }
     match msg {
         WM_COMMAND => {
@@ -1799,16 +1844,6 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 _ => {}
             }
         }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::Config, wp, lp),
-        WM_CLOSE => {
-            unsafe { apply_config_from_hwnd(hwnd) };
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::Config);
-            return 0;
-        }
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -1858,7 +1893,7 @@ pub fn show_toolkit_dialog() {
         cb.add_tr("STATIC", "Chỉ hỗ trợ văn bản thuần và định dạng Rich Text", "Only plain text and Rich Text Format are supported", SS_LEFT, 0, 78, 250, 366, 18, 0);
 
         cb.add_with_icon_tr("BUTTON", "Chuyển mã", "Convert", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 12, 286, 110, 28, IDC_TK_CONVERT, icons::SYNC);
-        cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CLOSE, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Đóng", "Close", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 366, 286, 90, 28, IDC_CANCEL, icons::CANCEL);
 
         set_toolkit_file_controls_enabled(hwnd, !pref.clipboard_convert);
         }
@@ -1900,13 +1935,8 @@ fn reset_toolkit_dialog(pref: &UserPref) {
 }
 
 unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::Toolkit, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::Toolkit);
-        return 0;
     }
     match msg {
         WM_COMMAND => {
@@ -2046,21 +2076,8 @@ unsafe extern "system" fn toolkit_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
                     }
                     return 0;
                 }
-                IDC_CLOSE => {
-                    unsafe { DestroyWindow(hwnd) };
-                    return 0;
-                }
                 _ => {}
             }
-        }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::Toolkit, wp, lp),
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::Toolkit);
-            return 0;
         }
         _ => {}
     }
@@ -2091,7 +2108,7 @@ pub fn show_macro_dialog() {
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 60, 382, 190, IDC_MC_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_MC_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 48, 94, 26, IDC_CANCEL, icons::CANCEL);
         cb.add_with_icon_tr("BUTTON", "Mở tệp...", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 94, 94, 26, IDC_MC_LOAD_FILE, icons::FOLDER_OPEN);
         cb.add_with_icon_tr("BUTTON", "Lưu tệp...", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 128, 94, 26, IDC_MC_SAVE_FILE, icons::SAVE);
         cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 406, 190, 94, 26, IDC_MC_ADD, icons::ADD);
@@ -2122,13 +2139,8 @@ fn reset_macro_editor(auto_upcase: bool) {
 }
 
 unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::Macro, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::Macro);
-        return 0;
     }
     match msg {
         WM_COMMAND => {
@@ -2238,21 +2250,8 @@ unsafe extern "system" fn macro_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     unsafe { DestroyWindow(hwnd) };
                     return 0;
                 }
-                IDC_MC_CANCEL => {
-                    unsafe { DestroyWindow(hwnd) };
-                    return 0;
-                }
                 _ => {}
             }
-        }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::Macro, wp, lp),
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::Macro);
-            return 0;
         }
         _ => {}
     }
@@ -2330,7 +2329,7 @@ pub fn show_quirk_dialog() {
         );
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_QK_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_CANCEL, icons::CANCEL);
         cb.add_with_icon_tr("BUTTON", "Thêm", "Add", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 94, 94, 26, IDC_QK_ADD, icons::ADD);
         cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 128, 94, 26, IDC_QK_DEL, icons::DELETE);
         cb.add_with_icon_tr("BUTTON", "Mặc định", "Default", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 190, 94, 26, IDC_QK_DEFAULT, icons::REFRESH);
@@ -2403,13 +2402,8 @@ unsafe extern "system" fn enter_to_command_subclass(
 }
 
 unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::Quirk, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::Quirk);
-        return 0;
     }
     match msg {
         WM_COMMAND => {
@@ -2520,21 +2514,8 @@ unsafe extern "system" fn quirk_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     unsafe { DestroyWindow(hwnd) };
                     return 0;
                 }
-                IDC_QK_CANCEL => {
-                    unsafe { DestroyWindow(hwnd) };
-                    return 0;
-                }
                 _ => {}
             }
-        }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::Quirk, wp, lp),
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::Quirk);
-            return 0;
         }
         _ => {}
     }
@@ -2576,7 +2557,7 @@ pub fn show_keymap_dialog() {
         cb.add("LISTBOX", "", LBS_NOTIFY as WINDOW_STYLE | LBS_USETABSTOPS as WINDOW_STYLE | LBS_NOINTEGRALHEIGHT as WINDOW_STYLE | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 12, 170, 340, 210, IDC_KM_LIST);
 
         cb.add_with_icon("BUTTON", "OK", BS_DEFPUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 16, 94, 26, IDC_CLOSE, icons::CHECK_MARK);
-        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_KM_CANCEL, icons::CANCEL);
+        cb.add_with_icon_tr("BUTTON", "Hủy", "Cancel", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 48, 94, 26, IDC_CANCEL, icons::CANCEL);
         cb.add_with_icon_tr("BUTTON", "Mở tệp...", "Load file...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 170, 94, 26, IDC_KM_LOAD_FILE, icons::FOLDER_OPEN);
         cb.add_with_icon_tr("BUTTON", "Lưu tệp...", "Save as...", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 204, 94, 26, IDC_KM_SAVE_FILE, icons::SAVE);
         cb.add_with_icon_tr("BUTTON", "Xóa", "Delete", BS_PUSHBUTTON as WINDOW_STYLE | WS_TABSTOP, 0, 364, 318, 94, 26, IDC_KM_DEL, icons::DELETE);
@@ -2604,13 +2585,8 @@ unsafe fn refresh_keymap_list(hwnd: HWND) {
 }
 
 unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::KeyMap, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::KeyMap);
-        return 0;
     }
     match msg {
         WM_COMMAND => {
@@ -2762,21 +2738,8 @@ unsafe extern "system" fn keymap_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                     unsafe { DestroyWindow(hwnd) };
                     return 0;
                 }
-                IDC_KM_CANCEL => {
-                    unsafe { DestroyWindow(hwnd) };
-                    return 0;
-                }
                 _ => {}
             }
-        }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::KeyMap, wp, lp),
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::KeyMap);
-            return 0;
         }
         _ => {}
     }
@@ -2801,13 +2764,8 @@ pub fn show_about_dialog() {
 }
 
 unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if let Some(res) = theme::handle_dialog_message(hwnd, msg, wp, lp) {
+    if let Some(res) = unsafe { handle_common_dialog_msg(hwnd, DialogKind::About, msg, wp, lp) } {
         return res;
-    }
-    if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, DialogKind::About);
-        return 0;
     }
     match msg {
         WM_PAINT => {
@@ -2840,15 +2798,6 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         }
         WM_COMMAND if (wp & 0xFFFF) == IDC_CLOSE => {
             unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DPICHANGED => return handle_dpi_changed(hwnd, DialogKind::About, wp, lp),
-        WM_CLOSE => {
-            unsafe { DestroyWindow(hwnd) };
-            return 0;
-        }
-        WM_DESTROY => {
-            destroy_dialog_ctx(DialogKind::About);
             return 0;
         }
         _ => {}
@@ -3552,5 +3501,55 @@ mod tests {
             }
         }
         assert_eq!(ex_style & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_DLGMODALFRAME, 0);
+    }
+
+    #[test]
+    fn shared_dialog_msg_handles_defid_and_cancel_for_all_dialogs() {
+        let _guard = test_ui_guard();
+        assert_ne!(super::IDC_CANCEL, super::IDC_CLOSE);
+        for (kind, expected_def_id) in [
+            (DialogKind::Config, super::IDC_CLOSE),
+            (DialogKind::Toolkit, super::IDC_TK_CONVERT),
+            (DialogKind::Macro, super::IDC_CLOSE),
+            (DialogKind::Quirk, super::IDC_CLOSE),
+            (DialogKind::KeyMap, super::IDC_CLOSE),
+            (DialogKind::About, super::IDC_CLOSE),
+        ] {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    to_wide("STATIC").as_ptr(),
+                    ptr::null(),
+                    0,
+                    0,
+                    0,
+                    10,
+                    10,
+                    HWND_MESSAGE,
+                    ptr::null_mut(),
+                    instance(),
+                    ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            let def = unsafe { super::handle_common_dialog_msg(hwnd, kind, super::DM_GETDEFID, 0, 0) };
+            let expected = (((super::DC_HASDEFID as usize) << 16) | expected_def_id) as LRESULT;
+            assert_eq!(
+                def,
+                Some(expected),
+                "unexpected DM_GETDEFID for {}",
+                super::dialog_class_name(kind)
+            );
+            let cancel = unsafe {
+                super::handle_common_dialog_msg(hwnd, kind, WM_COMMAND, super::IDC_CANCEL, 0)
+            };
+            assert_eq!(cancel, Some(0));
+            assert_eq!(
+                unsafe { super::IsWindow(hwnd) },
+                0,
+                "expected IDC_CANCEL to close {}",
+                super::dialog_class_name(kind)
+            );
+        }
     }
 }
