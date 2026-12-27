@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ page.title | default: site.title | escape }}</title>
+  <link rel="icon" href="{{ '/neounikey.ico' | relative_url }}">
   <style>
     :root {
       color-scheme: light dark;
@@ -38,6 +39,26 @@
     }
     a:visited {
       color: #941352;
+    }
+    img {
+      max-width: 100%;
+      height: auto;
+    }
+    .hero {
+      display: flex;
+      align-items: center;
+      gap: 1.25em;
+      margin-bottom: 1.25em;
+    }
+    .hero img {
+      flex-shrink: 0;
+      display: block;
+    }
+    .hero h1 {
+      margin: 0 0 0.2em;
+    }
+    .hero p {
+      margin: 0;
     }
     hr {
       border: 0;
@@ -105,6 +126,12 @@
     dd {
       margin: 0.35em 0 0 1.25em;
     }
+    @media (max-width: 520px) {
+      .hero {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
     @media (prefers-color-scheme: dark) {
       body {
         color: #d9d9d9;
@@ -149,7 +176,7 @@
   <hr>
 
   <footer>
-    <p>NeoUnikey is released under the <a href="https://github.com/joshrye/neounikey/blob/main/LICENSE">ISC license</a> at <a href="https://github.com/joshrye/neounikey">github.com/joshrye/neounikey</a>. See also the <a href="{{ '/manual/' | relative_url }}">user manual (Vietnamese)</a>.</p>
+    <p>NeoUnikey is released under the <a href="https://github.com/joshrye/neounikey/blob/main/LICENSE">ISC license</a> at <a href="https://github.com/joshrye/neounikey">github.com/joshrye/neounikey</a>. Read the <a href="{{ '/manual/' | relative_url }}">Vietnamese user manual</a>.</p>
   </footer>
 </body>
 </html>
