@@ -12,15 +12,14 @@
 
 ## Tính năng
 
-- Chương trình chạy từ một tệp thực thi `neounikey.exe` duy nhất, không cần cài đặt và không kèm phông chữ.
-- Giao diện dùng chuẩn DPI cao Per-Monitor V2 và đổi màu theo chế độ sáng hoặc tối của Windows.
-- NeoUnikey hỗ trợ 6 kiểu gõ: Telex, Telex giản lược, VNI, VIQR, Microsoft VI Layout và Tự định nghĩa lưu trong `keymap.txt`.
-- NeoUnikey hỗ trợ 17 bảng mã gõ. Unicode là mặc định. Chế độ nhập Unicode trực tiếp giữ nguyên nội dung clipboard, trừ khi bạn bật tùy chọn Luôn sử dụng clipboard cho unicode hoặc gõ trong cửa sổ GTK `gdkWindow`.
-- Bảng gõ tắt lưu tối đa 8192 mục theo chuẩn UTF-8 trong `ukmacro.txt` và có tùy chọn tự động viết hoa theo chữ gõ tắt.
-- NeoUnikey kiểm tra chính tả tiếng Việt và khôi phục từ không hợp lệ về phím gốc.
-- Khi bạn bật Bật/Tắt theo từng ứng dụng, NeoUnikey ghi nhớ riêng chế độ tiếng Việt hoặc tiếng Anh cho từng ứng dụng.
-- Công cụ chuyển mã chuyển văn bản trong clipboard, tệp `.txt` và tệp `.rtf` giữa 15 bảng mã nguồn và 16 bảng mã đích. Khi chuyển tệp `.rtf`, công cụ giữ nguyên bảng màu và bảng kiểu, đồng thời cập nhật phông chữ, `\fcharset` và `\ansicpg`.
-- NeoUnikey mặc định chạy với quyền admin qua một tác vụ trong Task Scheduler để gõ được trong các cửa sổ chạy quyền admin như Task Manager và Terminal. Bạn tắt tùy chọn này trong Bảng điều khiển.
+* **Chạy ngay không cần cài đặt:** Chỉ cần tải và mở một file duy nhất (`neounikey.exe`) là dùng được luôn.
+* **Giao diện sắc nét:** Hiển thị rõ ràng trên màn hình độ phân giải cao và tự động đổi màu sáng/tối theo giao diện Windows.
+* **Đầy đủ kiểu gõ và bảng mã:** Hỗ trợ các kiểu gõ phổ biến (Telex, VNI...) lẫn kiểu gõ tự chỉnh. Mặc định dùng bảng mã Unicode và không làm mất nội dung bạn đang sao chép (copy) khi gõ.
+* **Gõ tắt tiện lợi:** Cho phép lưu rất nhiều từ gõ tắt và tự động viết hoa theo cách bạn nhập.
+* **Tự kiểm tra chính tả:** Tự động phát hiện và trả lại phím gốc nếu bạn gõ từ không hợp lệ trong tiếng Việt (rất tiện khi gõ xen kẽ tiếng Anh).
+* **Nhớ ngôn ngữ theo từng ứng dụng:** Tự động ghi nhớ bạn đang dùng tiếng Việt hay tiếng Anh cho từng phần mềm riêng biệt.
+* **Chuyển đổi bảng mã giữ nguyên định dạng:** Dễ dàng chuyển đổi bảng mã cho đoạn văn bản đang copy hoặc các file `.txt`, `.rtf` mà vẫn giữ nguyên màu sắc và kiểu trình bày.
+* **Gõ được trong mọi ứng dụng hệ thống:** Mặc định chạy bằng quyền quản trị (Admin) để gõ được tiếng Việt trong các cửa sổ như Task Manager hay Terminal (có thể tắt trong bảng điều khiển nếu không cần).
 
 ## Bắt đầu nhanh
 
