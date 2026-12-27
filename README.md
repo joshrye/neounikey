@@ -1,95 +1,77 @@
 <div class="hero">
-<img src="NeoUnikey.png" alt="NeoUnikey icon" width="88" height="88">
+<img src="NeoUnikey.png" alt="Biểu tượng NeoUnikey" width="88" height="88">
 <div>
 <h1>NeoUnikey</h1>
-<p>NeoUnikey is a Vietnamese input method editor for 64-bit Windows 10 and Windows 11. It is a Rust rewrite of UniKeyNT 4.6 RC2.</p>
+<p>NeoUnikey là bộ gõ tiếng Việt cho Windows 10 và Windows 11 bản 64-bit. Chương trình viết lại UniKeyNT 4.6 RC2 bằng Rust.</p>
 </div>
 </div>
 
-Read the [Vietnamese user manual](https://joshrye.github.io/neounikey/manual/), see the [keyboard shortcuts](#keyboard-shortcuts), or [build from source](#build-from-source).
+Đọc [hướng dẫn sử dụng](https://joshrye.github.io/neounikey/manual/), xem [phím nóng](#phim-nong), hoặc [biên dịch từ mã nguồn](#bien-dich-tu-ma-nguon).
 
 ---
 
-## Features
+## Tính năng
 
-- Runs from a single executable, `neounikey.exe`, with no installer and no bundled fonts.
-- Uses a Per-Monitor V2 high-DPI interface that follows Windows light and dark themes.
-- Supports 6 input methods: Telex, Simple Telex, VNI, VIQR, Microsoft VI Layout, and a custom layout stored in `keymap.txt`.
-- Supports 17 typing character sets. Unicode is the default, and direct Unicode input leaves the clipboard intact unless you enable clipboard mode or type inside a GTK `gdkWindow`.
-- Expands up to 8192 macro entries stored as UTF-8 in `ukmacro.txt`, with optional case matching.
-- Checks Vietnamese spelling and restores non-Vietnamese words to raw keystrokes.
-- Remembers Vietnamese or English mode for each application when you enable per-application switching.
-- Converts clipboard text, `.txt` files, and `.rtf` files between 15 source character sets and 16 destination character sets. RTF conversion keeps color tables and style sheets while updating fonts, `\fcharset`, and `\ansicpg`.
-- Runs as administrator by default through a Task Scheduler task so typing works inside elevated windows such as Task Manager and Terminal. You can turn this off in the configuration dialog.
+- Chương trình chạy từ một tệp thực thi `neounikey.exe` duy nhất, không cần cài đặt và không kèm phông chữ.
+- Giao diện dùng chuẩn DPI cao Per-Monitor V2 và đổi màu theo chế độ sáng hoặc tối của Windows.
+- NeoUnikey hỗ trợ 6 kiểu gõ: Telex, Telex giản lược, VNI, VIQR, Microsoft VI Layout và Tự định nghĩa lưu trong `keymap.txt`.
+- NeoUnikey hỗ trợ 17 bảng mã gõ. Unicode là mặc định. Chế độ nhập Unicode trực tiếp giữ nguyên nội dung clipboard, trừ khi bạn bật tùy chọn Luôn sử dụng clipboard cho unicode hoặc gõ trong cửa sổ GTK `gdkWindow`.
+- Bảng gõ tắt lưu tối đa 8192 mục theo chuẩn UTF-8 trong `ukmacro.txt` và có tùy chọn tự động viết hoa theo chữ gõ tắt.
+- NeoUnikey kiểm tra chính tả tiếng Việt và khôi phục từ không hợp lệ về phím gốc.
+- Khi bạn bật Bật/Tắt theo từng ứng dụng, NeoUnikey ghi nhớ riêng chế độ tiếng Việt hoặc tiếng Anh cho từng ứng dụng.
+- Công cụ chuyển mã chuyển văn bản trong clipboard, tệp `.txt` và tệp `.rtf` giữa 15 bảng mã nguồn và 16 bảng mã đích. Khi chuyển tệp `.rtf`, công cụ giữ nguyên bảng màu và bảng kiểu, đồng thời cập nhật phông chữ, `\fcharset` và `\ansicpg`.
+- NeoUnikey mặc định chạy với quyền admin qua một tác vụ trong Task Scheduler để gõ được trong các cửa sổ chạy quyền admin như Task Manager và Terminal. Bạn tắt tùy chọn này trong Bảng điều khiển.
 
-## Quick start
+## Bắt đầu nhanh
 
-1. [Build `neounikey.exe`](#build-from-source) and copy it into a writable folder.
-2. Run `neounikey.exe`.
-3. In the configuration dialog, check that the character set is Unicode and the input method is Telex or VNI.
-4. Find the NeoUnikey icon in the system tray. A red `V` indicates Vietnamese mode, and a blue `E` indicates English mode. Left-click the icon or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd> to switch modes.
-5. Open Notepad or a browser and type `tieengs Vieetj` in Telex, or `tie6ng1 Vie6t5` in VNI, to produce `tiếng Việt`.
+1. Tải tệp `.zip` từ [bản phát hành mới nhất](https://github.com/joshrye/neounikey/releases/latest) và giải nén `neounikey.exe` vào một thư mục có quyền ghi.
+2. Chạy `neounikey.exe`.
+3. Trong Bảng điều khiển, kiểm tra mục Bảng mã đang chọn Unicode và mục Kiểu gõ đang chọn Telex hoặc VNI.
+4. Tìm biểu tượng NeoUnikey ở khay hệ thống. Chữ `V` màu đỏ báo chế độ tiếng Việt, còn chữ `E` màu xanh dương báo chế độ tiếng Anh. Nhấp chuột trái vào biểu tượng hoặc nhấn <kbd>Ctrl</kbd>+<kbd>Shift</kbd> để đổi chế độ.
+5. Mở Notepad hoặc trình duyệt và gõ `tieengs Vieetj` theo kiểu Telex, hoặc `tie6ng1 Vie6t5` theo kiểu VNI, để ra `tiếng Việt`.
 
-Click Close to hide the window to the tray. Choose Exit from the window or the tray menu to quit NeoUnikey.
+Nhấn Đóng để ẩn Bảng điều khiển xuống khay hệ thống. Chọn Kết thúc trong Bảng điều khiển hoặc menu khay hệ thống để thoát NeoUnikey.
 
-## Keyboard shortcuts
+## <a id="phim-nong"></a>Phím nóng
 
-| Keys | Action |
+| Phím | Tác dụng |
 | --- | --- |
-| Switch hotkey, default <kbd>Ctrl</kbd>+<kbd>Shift</kbd> | Toggle Vietnamese and English mode |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F1</kbd> | Select Unicode |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F2</kbd> | Select TCVN3 (ABC) |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F3</kbd> | Select VNI Windows |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> | Select VIQR |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F5</kbd> | Open the configuration dialog |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | Open the Encoding Converter dialog |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd> | Convert clipboard text |
-| Tap <kbd>Shift</kbd> | Restore raw keystrokes for the current word when automatic restore is enabled |
-| Tap <kbd>Ctrl</kbd> | Clear the current word buffer |
-| <kbd>Shift</kbd>+<kbd>Space</kbd> or <kbd>Shift</kbd>+<kbd>Enter</kbd> | Skip macro expansion for the current word |
+| Phím chuyển, mặc định là <kbd>Ctrl</kbd>+<kbd>Shift</kbd> | Đổi giữa chế độ tiếng Việt và chế độ tiếng Anh |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F1</kbd> | Chọn bảng mã Unicode |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F2</kbd> | Chọn bảng mã TCVN3 (ABC) |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F3</kbd> | Chọn bảng mã VNI Windows |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F4</kbd> | Chọn bảng mã VIQR |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F5</kbd> | Mở Bảng điều khiển |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | Mở Công cụ chuyển mã |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F9</kbd> | Chuyển mã văn bản trong clipboard |
+| Nhấn và thả riêng <kbd>Shift</kbd> | Khôi phục phím gốc cho từ đang gõ khi bật Tự động khôi phục từ sai |
+| Nhấn và thả riêng <kbd>Ctrl</kbd> | Xóa bộ đệm từ hiện tại |
+| <kbd>Shift</kbd>+<kbd>Space</kbd> hoặc <kbd>Shift</kbd>+<kbd>Enter</kbd> | Bỏ qua gõ tắt cho từ hiện tại |
 
-## Stored files
+## Tệp lưu trữ
 
-NeoUnikey keeps its configuration and data files in the same folder as `neounikey.exe`.
+NeoUnikey lưu các tệp cấu hình và dữ liệu trong cùng thư mục với `neounikey.exe`.
 
-| File | Purpose |
+| Tệp | Mục đích |
 | --- | --- |
-| `config.ini` | User preferences under the `[NeoUnikey]` section |
-| `ukmacro.txt` | UTF-8 macro table |
-| `keymap.txt` | Key bindings for the custom input method |
-| `uk_process_state.txt` | Per-application mode when per-application switching is enabled |
+| `config.ini` | Tùy chọn người dùng trong mục `[NeoUnikey]` |
+| `ukmacro.txt` | Bảng gõ tắt mã hóa UTF-8 |
+| `keymap.txt` | Ánh xạ phím cho kiểu gõ Tự định nghĩa |
+| `uk_process_state.txt` | Trạng thái từng ứng dụng khi bật Bật/Tắt theo từng ứng dụng |
 
-## Build from source
+## <a id="bien-dich-tu-ma-nguon"></a>Biên dịch từ mã nguồn
 
-Building requires Rust with the 2024 edition on the `x86_64-pc-windows-msvc` target.
+Quá trình biên dịch cần Rust edition 2024 với đích `x86_64-pc-windows-msvc`.
 
 ```powershell
 cargo test
 cargo build --release
 ```
 
-Cargo writes the executable to `target\release\neounikey.exe`. NeoUnikey links the MSVC C runtime statically, so the executable does not need external Visual C++ runtime DLLs.
+Cargo xuất tệp thực thi tại `target\release\neounikey.exe`. NeoUnikey liên kết tĩnh thư viện C runtime của MSVC nên tệp thực thi không cần các tệp DLL Visual C++ runtime bên ngoài.
 
-## Differences from UniKeyNT
+## Giấy phép và ghi nhận
 
-NeoUnikey omits UniKeyNT's legacy auto-updater, which queried `http://unikey.org/updates/ukupdate4_1_2.txt` with a certificate that expired in 2018.
+NeoUnikey là dự án độc lập của Josh Matthew và không liên kết với UniKey. Dự án phát hành theo [giấy phép ISC](https://github.com/joshrye/neounikey/blob/main/LICENSE).
 
-## Source layout
-
-| File | Purpose |
-| --- | --- |
-| `src/tables.rs` | Vietnamese symbol tables, vowel and consonant sequences, validity pairs, built-in keymaps, character-set tables, and the default autocomplete fix process list from `UniKeyNT.exe`. |
-| `src/charsets.rs` | Encoders, decoders, and atomic file conversion for Unicode, Composite Unicode, UTF-8, X UTF-8, NCR Decimal, NCR Hex, Unicode C String, Windows-1258, VIQR, TCVN3 (ABC), VPS, VISCII, BK HCM 1, BK HCM 2, Vietware F, Vietware X, VNI Windows, and VNI Mac. |
-| `src/input_method.rs` | Telex, Simple Telex, VNI, VIQR, Microsoft VI Layout, and `keymap.txt` reading and writing. |
-| `src/macro_table.rs` | UTF-8 `ukmacro.txt` reader and writer with case-insensitive lookup and case matching. |
-| `src/engine.rs` | `UkEngine` syllable state machine for tone placement, free marking, `gi` and `qu` rules, double-tap undo, backspace tone shifting, spell checking, word restore, and macro expansion. |
-| `src/rtf.rs` | RTF converter that preserves metadata groups while rewriting `\fonttbl`, `\fcharset`, `\ansicpg`, `\'hh`, and `\uN`. |
-| `src/config.rs` | `config.ini` persistence and Windows Run autostart under `Run\NeoUnikey`. |
-| `src/process_state.rs` | Per-application mode persistence in `uk_process_state.txt`. |
-| `src/win32/` | Windows bindings using `windows-sys`, Task Scheduler administrator launch, clipboard conversion, GDI tray icon and menu, keyboard, mouse, and window-event hooks, and Win32 dialogs. |
-
-## License and credits
-
-NeoUnikey is an independent project by Josh Matthew and is not affiliated with UniKey. It uses the [ISC license](https://github.com/joshrye/neounikey/blob/main/LICENSE).
-
-Character-set tables, tone rules, and dialog layouts come from UniKeyNT 4.6 RC2 by Phạm Kim Long.
+Bảng mã, quy tắc bỏ dấu và bố cục hộp thoại lấy từ UniKeyNT 4.6 RC2 của Phạm Kim Long.
