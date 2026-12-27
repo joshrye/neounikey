@@ -105,15 +105,17 @@ jobs:
         if: steps.version.outputs.should_build == 'true'
         run: cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Generate SHA-256 checksum
+      - name: Package release archive
         if: steps.version.outputs.should_build == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           $exe = "target/x86_64-pc-windows-msvc/release/neounikey.exe"
           if (-not (Test-Path -LiteralPath $exe)) {
             throw "Expected binary not found at $exe"
           }
-          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  neounikey.exe" | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
+          $zip = "neounikey-$env:TAG-windows-x64.zip"
+          Compress-Archive -LiteralPath $exe -DestinationPath $zip -Force
 
       - name: Upload build artifacts
         if: steps.version.outputs.should_build == 'true'
@@ -121,9 +123,7 @@ jobs:
         with:
           name: neounikey-${{ steps.version.outputs.tag }}-windows-x64
           if-no-files-found: error
-          path: |
-            target/x86_64-pc-windows-msvc/release/neounikey.exe
-            SHA256SUMS.txt
+          path: neounikey-${{ steps.version.outputs.tag }}-windows-x64.zip
 
       - name: Create GitHub release
         if: steps.version.outputs.create_release == 'true'
@@ -132,9 +132,9 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
+          $zip = "neounikey-$env:TAG-windows-x64.zip"
           gh release create $env:TAG `
             --target $env:TARGET_SHA `
             --title "NeoUnikey $env:TAG" `
             --generate-notes `
-            "target/x86_64-pc-windows-msvc/release/neounikey.exe" `
-            "SHA256SUMS.txt"
+            $zip
