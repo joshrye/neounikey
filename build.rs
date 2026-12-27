@@ -74,6 +74,23 @@ fn parse_env_u16(name: &str) -> u16 {
         .unwrap_or_else(|_| panic!("invalid u16 in {name}: {raw}"))
 }
 
+fn package_version_parts() -> (u16, u16, u16, u16) {
+    let major = parse_env_u16("CARGO_PKG_VERSION_MAJOR");
+    let minor = parse_env_u16("CARGO_PKG_VERSION_MINOR");
+    let patch = parse_env_u16("CARGO_PKG_VERSION_PATCH");
+    (major, minor, patch, 0)
+}
+
+fn render_manifest(template: &str, file_version: &str) -> String {
+    const PLACEHOLDER: &str = "version=\"@VERSION@\"";
+    assert_eq!(
+        template.matches(PLACEHOLDER).count(),
+        1,
+        "neounikey.exe.manifest must contain exactly one {PLACEHOLDER}"
+    );
+    template.replace(PLACEHOLDER, &format!("version=\"{file_version}\""))
+}
+
 fn build_version_info() -> Vec<u8> {
     const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
     const VS_FFI_STRUCVERSION: u32 = 0x0001_0000;
@@ -84,10 +101,7 @@ fn build_version_info() -> Vec<u8> {
     const LANG_EN_US: u16 = 0x0409;
     const CP_UNICODE: u16 = 0x04B0;
 
-    let major = parse_env_u16("CARGO_PKG_VERSION_MAJOR");
-    let minor = parse_env_u16("CARGO_PKG_VERSION_MINOR");
-    let patch = parse_env_u16("CARGO_PKG_VERSION_PATCH");
-    let build = 0u16;
+    let (major, minor, patch, build) = package_version_parts();
     let pre = std::env::var("CARGO_PKG_VERSION_PRE").unwrap_or_default();
     let product_version =
         std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION unset");
@@ -218,8 +232,17 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_os == "windows" && target_env == "msvc" {
+        let (major, minor, patch, build) = package_version_parts();
+        let file_version = format!("{major}.{minor}.{patch}.{build}");
         let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR unset");
-        let manifest_path = Path::new(&manifest_dir).join("neounikey.exe.manifest");
+        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR unset");
+
+        let manifest_template_path = Path::new(&manifest_dir).join("neounikey.exe.manifest");
+        let manifest_template = fs::read_to_string(&manifest_template_path)
+            .expect("failed to read neounikey.exe.manifest");
+        let manifest_path = Path::new(&out_dir).join("neounikey.exe.manifest");
+        fs::write(&manifest_path, render_manifest(&manifest_template, &file_version))
+            .expect("failed to write neounikey.exe.manifest");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
@@ -230,7 +253,6 @@ fn main() {
         let ico_path = Path::new(&manifest_dir).join("neounikey.ico");
         let ico_bytes = fs::read(&ico_path).expect("failed to read neounikey.ico");
         let res_bytes = build_app_res(&ico_bytes);
-        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR unset");
         let res_path = Path::new(&out_dir).join("neounikey.res");
         fs::write(&res_path, res_bytes).expect("failed to write neounikey.res");
         println!("cargo:rustc-link-arg-bins={}", res_path.display());
