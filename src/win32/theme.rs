@@ -5,7 +5,7 @@
 //! High Contrast mode is active.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -220,15 +220,6 @@ fn uxtheme() -> &'static UxThemeFns {
     })
 }
 
-fn read_personalize_dark(value_name: &str) -> bool {
-    let Some(hkey) = reg::open_read(PERSONALIZE_SUBKEY) else {
-        return false;
-    };
-    let val = reg::read_dword(hkey, value_name);
-    reg::close_key(hkey);
-    matches!(val, Some(0))
-}
-
 pub fn is_high_contrast() -> bool {
     let mut hc = HIGHCONTRASTW::default();
     hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
@@ -247,21 +238,33 @@ pub fn is_high_contrast() -> bool {
     }
 }
 
-fn detect_app_theme_mode() -> ThemeMode {
+fn detect_theme_state() -> (ThemeMode, bool) {
     if is_high_contrast() {
-        return ThemeMode::HighContrast;
+        return (ThemeMode::HighContrast, false);
     }
-    if windows_build_number() >= 17763 && read_personalize_dark("AppsUseLightTheme") {
+    if windows_build_number() < 17763 {
+        return (ThemeMode::Light, false);
+    }
+    let Some(hkey) = reg::open_read(PERSONALIZE_SUBKEY) else {
+        return (ThemeMode::Light, false);
+    };
+    let app_dark = matches!(reg::read_dword(hkey, "AppsUseLightTheme"), Some(0));
+    let sys_dark = matches!(reg::read_dword(hkey, "SystemUsesLightTheme"), Some(0));
+    reg::close_key(hkey);
+    let mode = if app_dark {
         ThemeMode::Dark
     } else {
         ThemeMode::Light
-    }
+    };
+    (mode, sys_dark)
+}
+
+fn detect_app_theme_mode() -> ThemeMode {
+    detect_theme_state().0
 }
 
 fn detect_system_dark() -> bool {
-    !is_high_contrast()
-        && windows_build_number() >= 17763
-        && read_personalize_dark("SystemUsesLightTheme")
+    detect_theme_state().1
 }
 
 const CACHE_UNSET: u8 = 0;
@@ -339,7 +342,7 @@ pub fn is_dark_mode() -> bool {
 /// Icon colors for standard push buttons (`Single` for Light/Dark or unthemed classic;
 /// 6-element `States` matching `PBS_NORMAL`, `PBS_HOT`, `PBS_PRESSED`, `PBS_DISABLED`,
 /// `PBS_DEFAULTED`, `PBS_STYLUSHOT` for themed High Contrast).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ButtonIconPalette {
     Single(COLORREF),
     States([COLORREF; 6]),
@@ -452,17 +455,24 @@ pub fn init_app_theme() {
     refresh_system_theme();
 }
 
-/// Refreshes cached UxTheme dark mode policy and menu themes from the current OS setting.
-pub fn refresh_system_theme() {
+fn apply_system_theme_refresh(force_invalidate: bool) -> bool {
+    let (mode, sys_dark) = detect_theme_state();
+    let prev_mode = decode_theme_mode(CACHED_APP_MODE.swap(encode_theme_mode(mode), Ordering::Relaxed));
+    let prev_sys = match CACHED_SYS_DARK.swap(if sys_dark { 2 } else { 1 }, Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    };
+    let changed = prev_mode != Some(mode) || prev_sys != Some(sys_dark);
+    if !changed && !force_invalidate {
+        return false;
+    }
     let ux = uxtheme();
     unsafe {
         if let Some(f) = ux.refresh_immersive_color_policy_state {
             f();
         }
     }
-    let mode = detect_app_theme_mode();
-    CACHED_APP_MODE.store(encode_theme_mode(mode), Ordering::Relaxed);
-    CACHED_SYS_DARK.store(if detect_system_dark() { 2 } else { 1 }, Ordering::Relaxed);
     CACHED_DARK_COMBO_SUBAPP.store(CACHE_UNSET, Ordering::Relaxed);
     CACHED_CLIENT_ANIM.store(CACHE_UNSET, Ordering::Relaxed);
     invalidate_cached_themes();
@@ -471,14 +481,32 @@ pub fn refresh_system_theme() {
     }
     match mode {
         ThemeMode::Dark => set_preferred_app_mode(APP_MODE_ALLOW_DARK),
-        ThemeMode::Light => set_preferred_app_mode(APP_MODE_DEFAULT),
-        ThemeMode::HighContrast => set_preferred_app_mode(APP_MODE_DEFAULT),
+        ThemeMode::Light | ThemeMode::HighContrast => set_preferred_app_mode(APP_MODE_DEFAULT),
     }
     unsafe {
         if let Some(f) = ux.flush_menu_themes {
             f();
         }
     }
+    true
+}
+
+/// Refreshes cached UxTheme dark mode policy and menu themes from the current OS setting.
+/// Skips cache invalidation and menu flushes when the detected theme state is unchanged.
+pub fn refresh_system_theme() {
+    let _ = apply_system_theme_refresh(false);
+}
+
+/// Handles a theme-change window message, returning `true` when dialogs should sync their theme.
+/// `SPI_SETCLIENTAREAANIMATION` only clears the animation preference cache without flushing themes.
+pub fn refresh_system_theme_for_msg(msg: u32, wp: WPARAM, _lp: LPARAM) -> bool {
+    if msg == WM_SETTINGCHANGE && wp == SPI_SETCLIENTAREAANIMATION as WPARAM {
+        CACHED_CLIENT_ANIM.store(CACHE_UNSET, Ordering::Relaxed);
+        return false;
+    }
+    let force_invalidate = matches!(msg, WM_THEMECHANGED | WM_SYSCOLORCHANGE);
+    let _ = apply_system_theme_refresh(force_invalidate);
+    true
 }
 
 fn popup_menu_theme_action(
@@ -748,26 +776,60 @@ unsafe extern "system" fn enum_child_apply_theme(child: HWND, lp: LPARAM) -> i32
     1
 }
 
-/// Applies the current theme (Light / Dark / High Contrast) to a dialog and its child controls.
-/// Returns the applied `ThemeMode`.
-pub fn apply_dialog_theme(hwnd: HWND) -> ThemeMode {
-    let mode = current_mode();
+fn darkened_windows() -> &'static Mutex<HashSet<usize>> {
+    static SET: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Removes `hwnd` from the set of dialogs that have had dark mode applied.
+pub fn forget_dialog_window(hwnd: HWND) {
+    if !hwnd.is_null() {
+        darkened_windows().lock().unwrap().remove(&(hwnd as usize));
+    }
+}
+
+fn apply_dialog_theme_for_mode(hwnd: HWND, mode: ThemeMode) -> ThemeMode {
     let dark = mode.is_dark();
     if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
         return mode;
     }
-    allow_dark_mode_for_window(hwnd, dark);
-    apply_dwm_dark_mode(hwnd, dark);
-    unsafe {
-        EnumChildWindows(hwnd, Some(enum_child_apply_theme), isize::from(dark));
-        RedrawWindow(
-            hwnd,
-            ptr::null(),
-            ptr::null_mut(),
-            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
-        );
+    let key = hwnd as usize;
+    let had_dark = {
+        let mut set = darkened_windows().lock().unwrap();
+        if dark {
+            !set.insert(key)
+        } else {
+            set.remove(&key)
+        }
+    };
+    let visible = unsafe { IsWindowVisible(hwnd) != 0 };
+    // Newly created Light/High-Contrast windows already carry default native themes and need
+    // no SetWindowTheme/subclass pass; hidden windows skip synchronous RDW_UPDATENOW so ShowWindow
+    // performs the single initial paint.
+    if dark || had_dark {
+        allow_dark_mode_for_window(hwnd, dark);
+        apply_dwm_dark_mode(hwnd, dark);
+        unsafe {
+            EnumChildWindows(hwnd, Some(enum_child_apply_theme), isize::from(dark));
+        }
+    }
+    let base_flags = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN;
+    if visible {
+        unsafe {
+            RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), base_flags | RDW_UPDATENOW);
+        }
+    } else if dark || had_dark {
+        unsafe {
+            RedrawWindow(hwnd, ptr::null(), ptr::null_mut(), base_flags);
+        }
     }
     mode
+}
+
+/// Applies the current theme (Light / Dark / High Contrast) to a dialog and its child controls.
+/// Returns the applied `ThemeMode`.
+pub fn apply_dialog_theme(hwnd: HWND) -> ThemeMode {
+    apply_dialog_theme_for_mode(hwnd, current_mode())
 }
 
 /// Handles dialog background and child control color messages in dark mode.
@@ -2494,5 +2556,51 @@ mod tests {
         refresh_system_theme();
         assert_ne!(CACHED_APP_MODE.load(Ordering::Relaxed), CACHE_UNSET);
         assert_ne!(CACHED_SYS_DARK.load(Ordering::Relaxed), CACHE_UNSET);
+        // Animation setting change clears only CACHED_CLIENT_ANIM and does not request theme sync.
+        CACHED_CLIENT_ANIM.store(2, Ordering::Relaxed);
+        assert!(!refresh_system_theme_for_msg(
+            WM_SETTINGCHANGE,
+            SPI_SETCLIENTAREAANIMATION as WPARAM,
+            0
+        ));
+        assert_eq!(CACHED_CLIENT_ANIM.load(Ordering::Relaxed), CACHE_UNSET);
+        // No-op refresh returns false once caches are warm.
+        assert!(!apply_system_theme_refresh(false));
+    }
+
+    #[test]
+    fn apply_dialog_theme_tracks_only_darkened_windows() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE,
+        };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                10,
+                10,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                crate::win32::instance(),
+                ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        let key = hwnd as usize;
+        assert_eq!(apply_dialog_theme_for_mode(hwnd, ThemeMode::Light), ThemeMode::Light);
+        assert!(!darkened_windows().lock().unwrap().contains(&key));
+        assert_eq!(apply_dialog_theme_for_mode(hwnd, ThemeMode::Dark), ThemeMode::Dark);
+        assert!(darkened_windows().lock().unwrap().contains(&key));
+        assert_eq!(apply_dialog_theme_for_mode(hwnd, ThemeMode::Light), ThemeMode::Light);
+        assert!(!darkened_windows().lock().unwrap().contains(&key));
+        assert_eq!(apply_dialog_theme_for_mode(hwnd, ThemeMode::Dark), ThemeMode::Dark);
+        assert!(darkened_windows().lock().unwrap().contains(&key));
+        forget_dialog_window(hwnd);
+        assert!(!darkened_windows().lock().unwrap().contains(&key));
+        unsafe { DestroyWindow(hwnd) };
     }
 }

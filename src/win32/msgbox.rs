@@ -454,12 +454,14 @@ unsafe extern "system" fn msgbox_wnd_proc(
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     }
     if msg == WM_NCDESTROY {
+        theme::forget_dialog_window(hwnd);
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     }
     if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        theme::apply_dialog_theme(hwnd);
+        if theme::refresh_system_theme_for_msg(msg, wp, lp) {
+            theme::apply_dialog_theme(hwnd);
+        }
     }
 
     match msg {

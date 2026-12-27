@@ -159,8 +159,9 @@ mod app {
             return 0;
         }
         if theme::is_theme_change_msg(msg, wp, lp) {
-            theme::refresh_system_theme();
-            dialogs::refresh_all_dialog_themes();
+            if theme::refresh_system_theme_for_msg(msg, wp, lp) {
+                dialogs::refresh_all_dialog_themes();
+            }
         }
         match msg {
             WM_CREATE => {
@@ -385,14 +386,16 @@ mod app {
         unsafe { ShowWindow(hwnd, SW_HIDE) };
 
         {
+            let (icon_vie, icon_eng) = tray::create_mode_icons();
             let mut ms = main_state().lock().unwrap();
             ms.hwnd = hwnd;
-            ms.icon_vie = tray::create_mode_icon(true);
-            ms.icon_eng = tray::create_mode_icon(false);
+            ms.icon_vie = icon_vie;
+            ms.icon_eng = icon_eng;
         }
 
         hooks::init_engine(hwnd, &pref);
         dialogs::init_dialogs(hwnd);
+        dialogs::set_main_handles_theme_broadcasts(true);
         let hook_thread = hooks::start_hooks();
         refresh_tray(pref.vietnamese);
 

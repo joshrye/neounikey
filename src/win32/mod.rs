@@ -1,5 +1,7 @@
 //! Safe Win32 helpers backed by `windows-sys`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
@@ -255,45 +257,34 @@ pub fn create_icon_font(height: i32) -> HFONT {
     create_font(icon_font_family(), height, false, ANTIALIASED_QUALITY)
 }
 
+thread_local! {
+    static GLYPH_ALPHA_CACHE: RefCell<HashMap<(char, i32), Box<[u8]>>> =
+        RefCell::new(HashMap::new());
+}
+
 /// Rasterizes a single icon glyph into a top-down `size x size` buffer of linear coverage
 /// bytes (`0..=255`) using `GetGlyphOutlineW(GGO_GRAY8_BITMAP)`.
 ///
 /// Using `GGO_GRAY8_BITMAP` avoids GDI `DrawTextW`'s gamma-encoded white-on-black alpha
 /// (which collapses low coverages and boosts every edge pixel to >= 40% opacity, making icons
 /// look harsh and jagged when composited onto light backgrounds).
-fn rasterize_glyph_alpha_with_font(
+fn rasterize_glyph_alpha_on_dc(
+    mem_dc: windows_sys::Win32::Graphics::Gdi::HDC,
     glyph: char,
     size: i32,
-    font: HFONT,
-    center_black_box: bool,
-) -> Vec<u8> {
+    tm: Option<&TEXTMETRICW>,
+) -> Box<[u8]> {
     let size = size.max(1);
     let mut alpha = vec![0u8; (size * size) as usize];
-    if font.is_null() {
-        return alpha;
-    }
-    unsafe {
-        let screen_dc = GetDC(ptr::null_mut());
-        if screen_dc.is_null() {
-            return alpha;
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_null() {
-            ReleaseDC(ptr::null_mut(), screen_dc);
-            return alpha;
-        }
-        let old_font = SelectObject(mem_dc, font);
-
-        let mut tm = TEXTMETRICW::default();
-        let has_tm = !center_black_box && GetTextMetricsW(mem_dc, &mut tm) != 0;
-        let mat = MAT2 {
-            eM11: FIXED { fract: 0, value: 1 },
-            eM12: FIXED { fract: 0, value: 0 },
-            eM21: FIXED { fract: 0, value: 0 },
-            eM22: FIXED { fract: 0, value: 1 },
-        };
-        let mut gm = GLYPHMETRICS::default();
-        let buf_size = GetGlyphOutlineW(
+    let mat = MAT2 {
+        eM11: FIXED { fract: 0, value: 1 },
+        eM12: FIXED { fract: 0, value: 0 },
+        eM21: FIXED { fract: 0, value: 0 },
+        eM22: FIXED { fract: 0, value: 1 },
+    };
+    let mut gm = GLYPHMETRICS::default();
+    let buf_size = unsafe {
+        GetGlyphOutlineW(
             mem_dc,
             glyph as u32,
             GGO_GRAY8_BITMAP,
@@ -301,10 +292,12 @@ fn rasterize_glyph_alpha_with_font(
             0,
             ptr::null_mut(),
             &mat,
-        );
-        if buf_size != 0 && buf_size != GDI_ERROR as u32 {
-            let mut raw = vec![0u8; buf_size as usize];
-            let ret = GetGlyphOutlineW(
+        )
+    };
+    if buf_size != 0 && buf_size != GDI_ERROR as u32 {
+        let mut raw = vec![0u8; buf_size as usize];
+        let ret = unsafe {
+            GetGlyphOutlineW(
                 mem_dc,
                 glyph as u32,
                 GGO_GRAY8_BITMAP,
@@ -312,74 +305,157 @@ fn rasterize_glyph_alpha_with_font(
                 buf_size,
                 raw.as_mut_ptr().cast::<c_void>(),
                 &mat,
-            );
-            if ret != GDI_ERROR as u32 {
-                let bw = gm.gmBlackBoxX as i32;
-                let bh = gm.gmBlackBoxY as i32;
-                let stride = ((gm.gmBlackBoxX as usize + 3) / 4) * 4;
-                // Center icon glyphs within the em cell so 16x16-grid icon fonts keep straight
-                // strokes locked to whole pixels; fall back to black-box centering when requested
-                // (e.g. capital letters without descenders) or if a glyph overflows the em cell.
-                let (ox, oy) = if has_tm {
-                    let cell_ox = (size - gm.gmCellIncX as i32) / 2 + gm.gmptGlyphOrigin.x;
-                    let cell_oy = (size - tm.tmHeight) / 2 + tm.tmAscent - gm.gmptGlyphOrigin.y;
-                    if cell_ox < 0
-                        || cell_oy < 0
-                        || cell_ox + bw > size
-                        || cell_oy + bh > size
-                    {
-                        ((size - bw) / 2, (size - bh) / 2)
-                    } else {
-                        (cell_ox, cell_oy)
-                    }
-                } else {
+            )
+        };
+        if ret != GDI_ERROR as u32 {
+            let bw = gm.gmBlackBoxX as i32;
+            let bh = gm.gmBlackBoxY as i32;
+            let stride = ((gm.gmBlackBoxX as usize + 3) / 4) * 4;
+            // Center icon glyphs within the em cell so 16x16-grid icon fonts keep straight
+            // strokes locked to whole pixels; fall back to black-box centering when requested
+            // (e.g. capital letters without descenders) or if a glyph overflows the em cell.
+            let (ox, oy) = if let Some(tm) = tm {
+                let cell_ox = (size - gm.gmCellIncX as i32) / 2 + gm.gmptGlyphOrigin.x;
+                let cell_oy = (size - tm.tmHeight) / 2 + tm.tmAscent - gm.gmptGlyphOrigin.y;
+                if cell_ox < 0 || cell_oy < 0 || cell_ox + bw > size || cell_oy + bh > size {
                     ((size - bw) / 2, (size - bh) / 2)
-                };
+                } else {
+                    (cell_ox, cell_oy)
+                }
+            } else {
+                ((size - bw) / 2, (size - bh) / 2)
+            };
 
-                for y in 0..bh {
-                    let dy = oy + y;
-                    if dy < 0 || dy >= size {
+            for y in 0..bh {
+                let dy = oy + y;
+                if dy < 0 || dy >= size {
+                    continue;
+                }
+                let row_off = y as usize * stride;
+                for x in 0..bw {
+                    let dx = ox + x;
+                    if dx < 0 || dx >= size {
                         continue;
                     }
-                    let row_off = y as usize * stride;
-                    for x in 0..bw {
-                        let dx = ox + x;
-                        if dx < 0 || dx >= size {
-                            continue;
-                        }
-                        let cov = raw.get(row_off + x as usize).copied().unwrap_or(0).min(64) as u32;
-                        if cov > 0 {
-                            alpha[(dy * size + dx) as usize] = ((cov * 255 + 32) / 64) as u8;
-                        }
+                    let cov = raw.get(row_off + x as usize).copied().unwrap_or(0).min(64) as u32;
+                    if cov > 0 {
+                        alpha[(dy * size + dx) as usize] = ((cov * 255 + 32) / 64) as u8;
                     }
                 }
             }
         }
+    }
+    alpha.into_boxed_slice()
+}
 
+fn rasterize_glyph_batch_with_font(
+    glyphs: &[char],
+    size: i32,
+    font: HFONT,
+    center_black_box: bool,
+) -> Vec<Box<[u8]>> {
+    let size = size.max(1);
+    if font.is_null() || glyphs.is_empty() {
+        return glyphs
+            .iter()
+            .map(|_| vec![0u8; (size * size) as usize].into_boxed_slice())
+            .collect();
+    }
+    unsafe {
+        let screen_dc = GetDC(ptr::null_mut());
+        if screen_dc.is_null() {
+            return glyphs
+                .iter()
+                .map(|_| vec![0u8; (size * size) as usize].into_boxed_slice())
+                .collect();
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_null() {
+            ReleaseDC(ptr::null_mut(), screen_dc);
+            return glyphs
+                .iter()
+                .map(|_| vec![0u8; (size * size) as usize].into_boxed_slice())
+                .collect();
+        }
+        let old_font = SelectObject(mem_dc, font);
+        let mut tm = TEXTMETRICW::default();
+        let tm_opt = if !center_black_box && GetTextMetricsW(mem_dc, &mut tm) != 0 {
+            Some(&tm)
+        } else {
+            None
+        };
+        let out = glyphs
+            .iter()
+            .map(|&glyph| rasterize_glyph_alpha_on_dc(mem_dc, glyph, size, tm_opt))
+            .collect();
         SelectObject(mem_dc, old_font);
         DeleteDC(mem_dc);
         ReleaseDC(ptr::null_mut(), screen_dc);
+        out
     }
-    alpha
 }
 
-fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
+/// Pre-rasterizes any uncached icon glyphs at `size` using a single font and memory DC.
+pub fn prewarm_glyph_icons(glyphs: &[char], size: i32) {
     let size = size.max(1);
-    let font = create_icon_font(-size);
-    if font.is_null() {
-        return vec![0u8; (size * size) as usize];
+    if pixel_count(size, size).is_none() || glyphs.is_empty() {
+        return;
     }
-    let alpha = rasterize_glyph_alpha_with_font(glyph, size, font, false);
-    unsafe { DeleteObject(font) };
-    alpha
+    let missing: Vec<char> = GLYPH_ALPHA_CACHE.with(|cache| {
+        let map = cache.borrow();
+        let mut out = Vec::new();
+        for &glyph in glyphs {
+            if !map.contains_key(&(glyph, size)) && !out.contains(&glyph) {
+                out.push(glyph);
+            }
+        }
+        out
+    });
+    if missing.is_empty() {
+        return;
+    }
+    let font = create_icon_font(-size);
+    let alphas = rasterize_glyph_batch_with_font(&missing, size, font, false);
+    if !font.is_null() {
+        unsafe { DeleteObject(font) };
+    }
+    GLYPH_ALPHA_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        for (glyph, alpha) in missing.into_iter().zip(alphas) {
+            map.entry((glyph, size)).or_insert(alpha);
+        }
+    });
+}
+
+fn with_glyph_alpha<R>(glyph: char, size: i32, f: impl FnOnce(&[u8]) -> R) -> R {
+    let size = size.max(1);
+    let cached = GLYPH_ALPHA_CACHE.with(|cache| cache.borrow().contains_key(&(glyph, size)));
+    if !cached {
+        prewarm_glyph_icons(&[glyph], size);
+    }
+    GLYPH_ALPHA_CACHE.with(|cache| {
+        let map = cache.borrow();
+        if let Some(alpha) = map.get(&(glyph, size)) {
+            f(alpha)
+        } else {
+            let empty = vec![0u8; (size * size) as usize];
+            f(&empty)
+        }
+    })
+}
+
+#[cfg(test)]
+fn rasterize_glyph_alpha(glyph: char, size: i32) -> Vec<u8> {
+    with_glyph_alpha(glyph, size, |alpha| alpha.to_vec())
 }
 
 /// Renders a single icon glyph into a 32-bit premultiplied-alpha ARGB `HBITMAP`
 /// (for APIs such as `MENUITEMINFOW::hbmpItem` / `GdiAlphaBlend`).
 pub fn render_glyph_bitmap(glyph: char, size: i32, color: COLORREF) -> HBITMAP {
     let size = size.max(1);
-    let alpha = rasterize_glyph_alpha(glyph, size);
-    render_glyph_bitmap_from_alpha(&alpha, size, color, true)
+    with_glyph_alpha(glyph, size, |alpha| {
+        render_glyph_bitmap_from_alpha(alpha, size, color, true)
+    })
 }
 
 fn render_glyph_bitmap_from_alpha(
@@ -399,10 +475,6 @@ fn render_glyph_bitmap_from_alpha(
     let tb = (color >> 16) & 0xFF;
 
     unsafe {
-        let screen_dc = GetDC(ptr::null_mut());
-        if screen_dc.is_null() {
-            return ptr::null_mut();
-        }
         let bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -425,8 +497,15 @@ fn render_glyph_bitmap_from_alpha(
             }],
         };
         let mut bits: *mut c_void = ptr::null_mut();
-        let hbm = CreateDIBSection(screen_dc, &bi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
-        ReleaseDC(ptr::null_mut(), screen_dc);
+        // With DIB_RGB_COLORS, CreateDIBSection does not use the HDC argument.
+        let hbm = CreateDIBSection(
+            ptr::null_mut(),
+            &bi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            ptr::null_mut(),
+            0,
+        );
         let px_ptr = bits.cast::<u32>();
         if hbm.is_null() || px_ptr.is_null() {
             if !hbm.is_null() {
@@ -496,8 +575,9 @@ fn render_icon_from_alpha(alpha: &[u8], size: i32, color: COLORREF) -> HICON {
 /// Renders a single icon glyph into a 32-bit straight-alpha `HICON` (caller must call `DestroyIcon`).
 pub fn render_glyph_icon(glyph: char, size: i32, color: COLORREF) -> HICON {
     let size = size.max(1);
-    let alpha = rasterize_glyph_alpha(glyph, size);
-    render_icon_from_alpha(&alpha, size, color)
+    with_glyph_alpha(glyph, size, |alpha| {
+        render_icon_from_alpha(alpha, size, color)
+    })
 }
 
 /// Renders a single UI-font character centered by its black box into a 32-bit straight-alpha
@@ -516,9 +596,33 @@ pub fn render_letter_icon(
     if font.is_null() {
         return ptr::null_mut();
     }
-    let alpha = rasterize_glyph_alpha_with_font(glyph, size, font, true);
+    let alphas = rasterize_glyph_batch_with_font(&[glyph], size, font, true);
     unsafe { DeleteObject(font) };
-    render_icon_from_alpha(&alpha, size, color)
+    render_icon_from_alpha(&alphas[0], size, color)
+}
+
+/// Renders two UI-font characters sharing one font and memory DC into 32-bit straight-alpha
+/// `HICON`s (caller must call `DestroyIcon` on non-null handles).
+pub fn render_letter_icon_pair(
+    first: (char, COLORREF),
+    second: (char, COLORREF),
+    size: i32,
+    font_height: i32,
+    bold: bool,
+) -> (HICON, HICON) {
+    if pixel_count(size, size).is_none() {
+        return (ptr::null_mut(), ptr::null_mut());
+    }
+    let font = create_ui_font(font_height, bold);
+    if font.is_null() {
+        return (ptr::null_mut(), ptr::null_mut());
+    }
+    let alphas = rasterize_glyph_batch_with_font(&[first.0, second.0], size, font, true);
+    unsafe { DeleteObject(font) };
+    (
+        render_icon_from_alpha(&alphas[0], size, first.1),
+        render_icon_from_alpha(&alphas[1], size, second.1),
+    )
 }
 
 pub fn open_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)]) -> Option<String> {
@@ -987,5 +1091,27 @@ mod tests {
     fn ipc_message_ids_match_unikeynt() {
         assert_eq!(WM_APP_SHOW_TOOLKIT, 0x0466);
         assert_eq!(WM_APP_SHOW_CONFIG, 0x0467);
+    }
+
+    #[test]
+    fn glyph_prewarm_populates_cache_and_pair_renders_icons() {
+        prewarm_glyph_icons(&[icons::ADD, icons::CANCEL, icons::ADD], 18);
+        let cached_add = GLYPH_ALPHA_CACHE.with(|cache| {
+            let map = cache.borrow();
+            assert!(map.contains_key(&(icons::ADD, 18)));
+            assert!(map.contains_key(&(icons::CANCEL, 18)));
+            map[&(icons::ADD, 18)].to_vec()
+        });
+        assert_eq!(rasterize_glyph_alpha(icons::ADD, 18), cached_add);
+        assert!(cached_add.iter().any(|&a| a > 0));
+
+        let (v_icon, e_icon) =
+            render_letter_icon_pair(('V', rgb(232, 48, 48)), ('E', rgb(47, 128, 237)), 32, -40, true);
+        assert!(!v_icon.is_null());
+        assert!(!e_icon.is_null());
+        unsafe {
+            DestroyIcon(v_icon);
+            DestroyIcon(e_icon);
+        }
     }
 }

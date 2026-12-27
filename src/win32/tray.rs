@@ -20,7 +20,8 @@ use crate::charsets::CharsetId;
 use crate::config::UserPref;
 use crate::input_method::InputMethodId;
 use crate::win32::{
-    WM_APP_TRAY, icons, render_glyph_bitmap, render_letter_icon, rgb, theme, to_wide,
+    WM_APP_TRAY, icons, render_glyph_bitmap, render_letter_icon, render_letter_icon_pair, rgb,
+    theme, to_wide,
 };
 
 pub const TRAY_ICON_ID: u32 = 6847;
@@ -72,6 +73,17 @@ pub fn create_mode_icon(vietnamese: bool) -> HICON {
     let letter = if vietnamese { 'V' } else { 'E' };
     // -40 em height yields a ~28-29 px cap height so V/E fill the 32x32 canvas without clipping.
     render_letter_icon(letter, size, -40, true, color)
+}
+
+/// Generates both tray mode icons (`V` and `E`) sharing a single font and memory DC.
+pub fn create_mode_icons() -> (HICON, HICON) {
+    render_letter_icon_pair(
+        ('V', rgb(232, 48, 48)),
+        ('E', rgb(47, 128, 237)),
+        32,
+        -40,
+        true,
+    )
 }
 
 fn new_notify_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {

@@ -8,6 +8,7 @@
 //! - User-defined KeyMap Editor (`CKeyMapDlg`)
 //! - About Dialog (`CAboutDlg`)
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
@@ -74,8 +75,8 @@ use crate::win32::hooks;
 use crate::win32::theme::{self, ThemeMode};
 use crate::win32::{
     create_ui_font, get_window_text, icons, instance, load_app_icon_at_size, load_app_icon_for_dpi,
-    load_app_icon_shared, main_window_title, msg_box, open_file_dialog, render_glyph_icon,
-    save_file_dialog, set_window_text, to_wide,
+    load_app_icon_shared, main_window_title, msg_box, open_file_dialog, prewarm_glyph_icons,
+    render_glyph_icon, save_file_dialog, set_window_text, to_wide,
 };
 
 // Control IDs matching UniKeyNT resources
@@ -225,6 +226,23 @@ struct LocalizedCtrl {
 // callers must make thread-affine Win32 calls from the owning UI thread.
 unsafe impl Send for LocalizedCtrl {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct IconListKey {
+    glyph: char,
+    size: i32,
+    palette: theme::ButtonIconPalette,
+}
+
+struct IconListEntry {
+    himl: HIMAGELIST,
+    refs: usize,
+}
+
+fn icon_cache() -> &'static Mutex<HashMap<IconListKey, IconListEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<IconListKey, IconListEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 struct DialogCtx {
     hwnd: HWND,
     dpi: u32,
@@ -234,7 +252,7 @@ struct DialogCtx {
     ctrls: Vec<CtrlLayout>,
     localized_ctrls: Vec<LocalizedCtrl>,
     btn_icons: Vec<(HWND, char, bool)>,
-    icon_lists: Vec<(HWND, HIMAGELIST)>,
+    icon_lists: Vec<(HWND, IconListKey)>,
     icon_big: HICON,
     icon_small: HICON,
     about_icon: HICON,
@@ -265,6 +283,7 @@ unsafe impl Send for DialogCtx {}
 
 struct UiState {
     hwnd_main_parent: HWND,
+    main_handles_theme_broadcasts: bool,
     config: DialogCtx,
     toolkit: DialogCtx,
     macro_dlg: DialogCtx,
@@ -288,6 +307,7 @@ fn ui_lock() -> &'static Mutex<UiState> {
     ST.get_or_init(|| {
         Mutex::new(UiState {
             hwnd_main_parent: ptr::null_mut(),
+            main_handles_theme_broadcasts: false,
             config: DialogCtx::default(),
             toolkit: DialogCtx::default(),
             macro_dlg: DialogCtx::default(),
@@ -383,8 +403,15 @@ unsafe fn handle_common_dialog_msg(
         return Some(res);
     }
     if theme::is_theme_change_msg(msg, wp, lp) {
-        theme::refresh_system_theme();
-        refresh_dialog_theme(hwnd, kind);
+        let delegated_to_main = {
+            let ui = ui_lock().lock().unwrap();
+            ui.main_handles_theme_broadcasts
+                && !ui.hwnd_main_parent.is_null()
+                && unsafe { IsWindow(ui.hwnd_main_parent) != 0 }
+        };
+        if !delegated_to_main && theme::refresh_system_theme_for_msg(msg, wp, lp) {
+            refresh_dialog_theme(hwnd, kind);
+        }
         return Some(0);
     }
     match msg {
@@ -470,6 +497,11 @@ pub fn init_dialogs(hwnd_main_parent: HWND) {
     register_dialog_classes();
     let mut ui = ui_lock().lock().unwrap();
     ui.hwnd_main_parent = hwnd_main_parent;
+}
+
+/// Marks whether the main window owns system theme broadcasts and calls `refresh_all_dialog_themes()`.
+pub fn set_main_handles_theme_broadcasts(enabled: bool) {
+    ui_lock().lock().unwrap().main_handles_theme_broadcasts = enabled;
 }
 
 pub fn is_any_dialog_message(msg: &mut MSG) -> bool {
@@ -604,21 +636,27 @@ where
     finalize_dialog(hwnd, kind, cb);
 }
 
-unsafe fn set_button_icon(
-    btn: HWND,
-    glyph: char,
-    dpi: u32,
-    centered: bool,
-    palette: theme::ButtonIconPalette,
-) -> HIMAGELIST {
-    let size = scale_px(16, dpi).max(12);
-    let colors = palette.as_slice();
-    let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, colors.len() as i32, 0) };
+fn button_icon_size(dpi: u32) -> i32 {
+    scale_px(16, dpi).max(12)
+}
+
+fn prewarm_button_icons(btn_icons: &[(HWND, char, bool)], dpi: u32) {
+    if btn_icons.is_empty() {
+        return;
+    }
+    let glyphs: Vec<char> = btn_icons.iter().map(|&(_, g, _)| g).collect();
+    prewarm_glyph_icons(&glyphs, button_icon_size(dpi));
+}
+
+fn create_button_icon_list(key: IconListKey) -> HIMAGELIST {
+    let colors = key.palette.as_slice();
+    let himl =
+        unsafe { ImageList_Create(key.size, key.size, ILC_COLOR32 | ILC_MASK, colors.len() as i32, 0) };
     if himl == 0 {
         return 0;
     }
     for &color in colors {
-        let hicon = render_glyph_icon(glyph, size, color);
+        let hicon = render_glyph_icon(key.glyph, key.size, color);
         if hicon.is_null() {
             unsafe { ImageList_Destroy(himl) };
             return 0;
@@ -630,6 +668,80 @@ unsafe fn set_button_icon(
             return 0;
         }
     }
+    himl
+}
+
+fn acquire_button_icon_list(
+    glyph: char,
+    dpi: u32,
+    palette: theme::ButtonIconPalette,
+) -> Option<(IconListKey, HIMAGELIST)> {
+    let key = IconListKey {
+        glyph,
+        size: button_icon_size(dpi),
+        palette,
+    };
+    {
+        let mut cache = icon_cache().lock().unwrap();
+        if let Some(entry) = cache.get_mut(&key) {
+            entry.refs += 1;
+            return Some((key, entry.himl));
+        }
+    }
+    let himl = create_button_icon_list(key);
+    if himl == 0 {
+        return None;
+    }
+    let (chosen, duplicate) = {
+        let mut cache = icon_cache().lock().unwrap();
+        if let Some(entry) = cache.get_mut(&key) {
+            entry.refs += 1;
+            (entry.himl, himl)
+        } else {
+            cache.insert(key, IconListEntry { himl, refs: 1 });
+            (himl, 0)
+        }
+    };
+    if duplicate != 0 {
+        unsafe { ImageList_Destroy(duplicate) };
+    }
+    Some((key, chosen))
+}
+
+fn release_button_icon_lists(keys: Vec<IconListKey>) {
+    if keys.is_empty() {
+        return;
+    }
+    let dead: Vec<HIMAGELIST> = {
+        let mut cache = icon_cache().lock().unwrap();
+        let mut to_destroy = Vec::new();
+        for key in keys {
+            if let Some(entry) = cache.get_mut(&key) {
+                entry.refs = entry.refs.saturating_sub(1);
+                if entry.refs == 0 {
+                    let himl = entry.himl;
+                    cache.remove(&key);
+                    if himl != 0 {
+                        to_destroy.push(himl);
+                    }
+                }
+            }
+        }
+        to_destroy
+    };
+    for himl in dead {
+        unsafe { ImageList_Destroy(himl) };
+    }
+}
+
+unsafe fn set_button_icon(
+    btn: HWND,
+    glyph: char,
+    dpi: u32,
+    centered: bool,
+    palette: theme::ButtonIconPalette,
+) -> Option<IconListKey> {
+    let (key, himl) = acquire_button_icon_list(glyph, dpi, palette)?;
     let (u_align, margin) = if centered {
         (
             BUTTON_IMAGELIST_ALIGN_CENTER,
@@ -664,7 +776,30 @@ unsafe fn set_button_icon(
             &bil as *const BUTTON_IMAGELIST as LPARAM,
         );
     }
-    himl
+    Some(key)
+}
+
+fn bind_dialog_button_icons(
+    btn_icons: &[(HWND, char, bool)],
+    dpi: u32,
+    palette: theme::ButtonIconPalette,
+) -> Vec<(HWND, IconListKey)> {
+    prewarm_button_icons(btn_icons, dpi);
+    let mut new_lists = Vec::with_capacity(btn_icons.len());
+    for &(btn, glyph, centered) in btn_icons {
+        if unsafe { IsWindow(btn) != 0 } {
+            if let Some(key) = unsafe { set_button_icon(btn, glyph, dpi, centered, palette) } {
+                new_lists.push((btn, key));
+            }
+        }
+    }
+    new_lists
+}
+
+fn release_dialog_icon_lists(lists: Vec<(HWND, IconListKey)>) {
+    if !lists.is_empty() {
+        release_button_icon_lists(lists.into_iter().map(|(_, key)| key).collect());
+    }
 }
 
 fn update_button_icon(kind: DialogKind, btn: HWND, glyph: char, dpi: u32) {
@@ -672,8 +807,10 @@ fn update_button_icon(kind: DialogKind, btn: HWND, glyph: char, dpi: u32) {
         return;
     }
     let palette = theme::button_icon_palette();
-    let new_himl = unsafe { set_button_icon(btn, glyph, dpi, false, palette) };
-    let old_himl = {
+    let Some(new_key) = (unsafe { set_button_icon(btn, glyph, dpi, false, palette) }) else {
+        return;
+    };
+    let old_key = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
         if let Some((_, g, centered)) = ctx.btn_icons.iter_mut().find(|(h, _, _)| *h == btn) {
@@ -683,23 +820,20 @@ fn update_button_icon(kind: DialogKind, btn: HWND, glyph: char, dpi: u32) {
             ctx.btn_icons.push((btn, glyph, false));
         }
         if let Some((_, old)) = ctx.icon_lists.iter_mut().find(|(h, _)| *h == btn) {
-            let prev = *old;
-            *old = new_himl;
-            prev
+            Some(std::mem::replace(old, new_key))
         } else {
-            ctx.icon_lists.push((btn, new_himl));
-            0
+            ctx.icon_lists.push((btn, new_key));
+            None
         }
     };
-    if old_himl != 0 {
-        unsafe { ImageList_Destroy(old_himl) };
+    if let Some(old_key) = old_key {
+        release_button_icon_lists(vec![old_key]);
     }
 }
 
 fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
     let dpi = cb.dpi;
     let font = cb.font;
-    let icon_palette = cb.icon_palette;
     let (old_font, old_lists) = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
@@ -708,27 +842,36 @@ fn finalize_dialog(hwnd: HWND, kind: DialogKind, cb: CtrlBuilder) {
         ctx.hwnd = hwnd;
         ctx.dpi = dpi;
         ctx.font = font;
-        ctx.btn_icon_colors = icon_palette;
         ctx.ctrls = cb.ctrls;
         ctx.localized_ctrls = cb.localized_ctrls;
         ctx.btn_icons = cb.btn_icons;
-        ctx.icon_lists = cb.icon_lists;
         (prev_font, prev_lists)
     };
-    unsafe {
-        for (_, himl) in old_lists {
-            if himl != 0 {
-                ImageList_Destroy(himl);
-            }
-        }
-        if !old_font.is_null() && old_font != font {
-            DeleteObject(old_font);
-        }
+    release_dialog_icon_lists(old_lists);
+    if !old_font.is_null() && old_font != font {
+        unsafe { DeleteObject(old_font) };
     }
     let actual_dpi = window_dpi(hwnd);
     if actual_dpi != dpi {
         apply_dpi_to_dialog(hwnd, kind, actual_dpi, None);
     } else {
+        let palette = theme::button_icon_palette();
+        let btn_icons = {
+            let ui = ui_lock().lock().unwrap();
+            dialog_ctx(&ui, kind).btn_icons.clone()
+        };
+        let new_lists = bind_dialog_button_icons(&btn_icons, actual_dpi, palette);
+        let stale_lists = {
+            let mut ui = ui_lock().lock().unwrap();
+            let ctx = dialog_ctx_mut(&mut ui, kind);
+            if ctx.dpi == actual_dpi {
+                ctx.btn_icon_colors = palette;
+                std::mem::replace(&mut ctx.icon_lists, new_lists)
+            } else {
+                new_lists
+            }
+        };
+        release_dialog_icon_lists(stale_lists);
         apply_dialog_app_icons(hwnd, kind, actual_dpi);
     }
     let mode = theme::apply_dialog_theme(hwnd);
@@ -801,38 +944,17 @@ fn apply_dialog_app_icons(hwnd: HWND, kind: DialogKind, dpi: u32) {
 fn rebuild_dialog_icons(kind: DialogKind, palette: theme::ButtonIconPalette) {
     let (dpi, btn_icons) = {
         let ui = ui_lock().lock().unwrap();
-        let ctx = match kind {
-            DialogKind::Config => &ui.config,
-            DialogKind::Toolkit => &ui.toolkit,
-            DialogKind::Macro => &ui.macro_dlg,
-            DialogKind::Quirk => &ui.quirk,
-            DialogKind::KeyMap => &ui.keymap,
-            DialogKind::About => &ui.about,
-        };
+        let ctx = dialog_ctx(&ui, kind);
         (ctx.dpi, ctx.btn_icons.clone())
     };
-    let mut new_lists = Vec::with_capacity(btn_icons.len());
-    for (btn, glyph, centered) in btn_icons {
-        if unsafe { IsWindow(btn) != 0 } {
-            let himl = unsafe { set_button_icon(btn, glyph, dpi, centered, palette) };
-            if himl != 0 {
-                new_lists.push((btn, himl));
-            }
-        }
-    }
+    let new_lists = bind_dialog_button_icons(&btn_icons, dpi, palette);
     let old_lists = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
         ctx.btn_icon_colors = palette;
         std::mem::replace(&mut ctx.icon_lists, new_lists)
     };
-    unsafe {
-        for (_, himl) in old_lists {
-            if himl != 0 {
-                ImageList_Destroy(himl);
-            }
-        }
-    }
+    release_dialog_icon_lists(old_lists);
 }
 
 fn refresh_dialog_theme(hwnd: HWND, kind: DialogKind) {
@@ -885,22 +1007,15 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
     let new_font = create_ui_font(-scale_px(UI_FONT_HEIGHT_96, new_dpi), false);
     let expanded = hooks::get_pref_snapshot().dialog_expanded;
     let (client_w, client_h) = dialog_size(kind, expanded);
-    let (old_font, ctrls, btn_icons, old_lists) = {
+    let (old_font, ctrls, btn_icons) = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
         let prev_font = ctx.font;
-        let prev_lists = std::mem::take(&mut ctx.icon_lists);
         ctx.dpi = new_dpi;
         ctx.font = new_font;
-        (
-            prev_font,
-            ctx.ctrls.clone(),
-            ctx.btn_icons.clone(),
-            prev_lists,
-        )
+        (prev_font, ctx.ctrls.clone(), ctx.btn_icons.clone())
     };
     let palette = theme::button_icon_palette();
-    let mut new_lists = Vec::with_capacity(btn_icons.len());
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as WINDOW_STYLE;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as WINDOW_EX_STYLE;
@@ -940,40 +1055,23 @@ fn apply_dpi_to_dialog(hwnd: HWND, kind: DialogKind, new_dpi: u32, suggested: Op
                 );
             }
         }
-        for (btn, glyph, centered) in btn_icons {
-            if IsWindow(btn) != 0 {
-                let himl = set_button_icon(btn, glyph, new_dpi, centered, palette);
-                if himl != 0 {
-                    new_lists.push((btn, himl));
-                }
-            }
-        }
-        for (_, himl) in old_lists {
-            if himl != 0 {
-                ImageList_Destroy(himl);
-            }
-        }
-        InvalidateRect(hwnd, ptr::null(), 1);
-        if !old_font.is_null() {
-            DeleteObject(old_font);
-        }
     }
+    let new_lists = bind_dialog_button_icons(&btn_icons, new_dpi, palette);
     let stale_lists = {
         let mut ui = ui_lock().lock().unwrap();
         let ctx = dialog_ctx_mut(&mut ui, kind);
         if ctx.dpi == new_dpi {
             ctx.btn_icon_colors = palette;
-            let prev = std::mem::replace(&mut ctx.icon_lists, new_lists);
-            prev
+            std::mem::replace(&mut ctx.icon_lists, new_lists)
         } else {
             new_lists
         }
     };
+    release_dialog_icon_lists(stale_lists);
     unsafe {
-        for (_, himl) in stale_lists {
-            if himl != 0 {
-                ImageList_Destroy(himl);
-            }
+        InvalidateRect(hwnd, ptr::null(), 1);
+        if !old_font.is_null() {
+            DeleteObject(old_font);
         }
     }
     apply_dialog_app_icons(hwnd, kind, new_dpi);
@@ -992,7 +1090,7 @@ fn handle_dpi_changed(hwnd: HWND, kind: DialogKind, wp: WPARAM, lp: LPARAM) -> L
 }
 
 fn destroy_dialog_ctx(kind: DialogKind) {
-    let (old_font, old_lists, old_big, old_small, old_about_icon) = {
+    let (prev_hwnd, old_font, old_lists, old_big, old_small, old_about_icon) = {
         let mut ui = ui_lock().lock().unwrap();
         if matches!(kind, DialogKind::Config) {
             ui.config_expanded_ctrls.clear();
@@ -1001,20 +1099,25 @@ fn destroy_dialog_ctx(kind: DialogKind) {
             ui.tk_swap_to_composite = false;
         }
         let ctx = dialog_ctx_mut(&mut ui, kind);
+        let prev_hwnd = ctx.hwnd;
         let prev_font = ctx.font;
         let prev_lists = std::mem::take(&mut ctx.icon_lists);
         let prev_big = ctx.icon_big;
         let prev_small = ctx.icon_small;
         let prev_about_icon = ctx.about_icon;
         *ctx = DialogCtx::default();
-        (prev_font, prev_lists, prev_big, prev_small, prev_about_icon)
+        (
+            prev_hwnd,
+            prev_font,
+            prev_lists,
+            prev_big,
+            prev_small,
+            prev_about_icon,
+        )
     };
+    theme::forget_dialog_window(prev_hwnd);
+    release_dialog_icon_lists(old_lists);
     unsafe {
-        for (_, himl) in old_lists {
-            if himl != 0 {
-                ImageList_Destroy(himl);
-            }
-        }
         if !old_big.is_null() {
             DestroyIcon(old_big);
         }
@@ -1035,11 +1138,9 @@ struct CtrlBuilder {
     font: HFONT,
     dpi: u32,
     vi: bool,
-    icon_palette: theme::ButtonIconPalette,
     ctrls: Vec<CtrlLayout>,
     localized_ctrls: Vec<LocalizedCtrl>,
     btn_icons: Vec<(HWND, char, bool)>,
-    icon_lists: Vec<(HWND, HIMAGELIST)>,
 }
 
 impl CtrlBuilder {
@@ -1049,11 +1150,9 @@ impl CtrlBuilder {
             font,
             dpi,
             vi,
-            icon_palette: theme::button_icon_palette(),
             ctrls: Vec::new(),
             localized_ctrls: Vec::new(),
             btn_icons: Vec::new(),
-            icon_lists: Vec::new(),
         }
     }
 
@@ -1157,10 +1256,6 @@ impl CtrlBuilder {
         let hwnd = unsafe { self.add(class, text, style, ex_style, x, y, w, h, id) };
         if !hwnd.is_null() {
             self.btn_icons.push((hwnd, glyph, false));
-            let himl = unsafe { set_button_icon(hwnd, glyph, self.dpi, false, self.icon_palette) };
-            if himl != 0 {
-                self.icon_lists.push((hwnd, himl));
-            }
         }
         hwnd
     }
@@ -1178,10 +1273,6 @@ impl CtrlBuilder {
         let hwnd = unsafe { self.add("BUTTON", "", style, 0, x, y, w, h, id) };
         if !hwnd.is_null() {
             self.btn_icons.push((hwnd, glyph, true));
-            let himl = unsafe { set_button_icon(hwnd, glyph, self.dpi, true, self.icon_palette) };
-            if himl != 0 {
-                self.icon_lists.push((hwnd, himl));
-            }
         }
         hwnd
     }
@@ -3777,5 +3868,24 @@ mod tests {
             ui.config_expanded_ctrls = prev_expanded;
         }
         unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn icon_cache_shares_and_refcounts_handles() {
+        let _guard = test_ui_guard();
+        let palette = super::theme::ButtonIconPalette::Single(0x0012_3456);
+        let (k1, h1) =
+            super::acquire_button_icon_list(super::icons::CANCEL, 96, palette).unwrap();
+        let (k2, h2) =
+            super::acquire_button_icon_list(super::icons::CANCEL, 96, palette).unwrap();
+        assert_eq!(k1, k2);
+        assert_eq!(h1, h2);
+        assert_eq!(super::icon_cache().lock().unwrap().get(&k1).unwrap().refs, 2);
+
+        super::release_button_icon_lists(vec![k1]);
+        assert_eq!(super::icon_cache().lock().unwrap().get(&k2).unwrap().refs, 1);
+
+        super::release_button_icon_lists(vec![k2]);
+        assert!(!super::icon_cache().lock().unwrap().contains_key(&k1));
     }
 }
