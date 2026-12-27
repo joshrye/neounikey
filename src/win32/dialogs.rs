@@ -1897,7 +1897,7 @@ unsafe extern "system" fn config_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 }
                 IDC_HELP => {
                     let op = to_wide("open");
-                    let url = to_wide("https://www.unikey.org/support/ukmanual.html");
+                    let url = to_wide("https://joshrye.github.io/neounikey/manual/");
                     unsafe { ShellExecuteW(hwnd, op.as_ptr(), url.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL) };
                     return 0;
                 }

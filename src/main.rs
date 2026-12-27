@@ -221,7 +221,7 @@ mod app {
                     tray::IDM_EDIT_MACRO => dialogs::show_macro_dialog(),
                     tray::IDM_HELP => {
                         let op = to_wide("open");
-                        let url = to_wide("https://www.unikey.org/support/ukmanual.html");
+                        let url = to_wide("https://joshrye.github.io/neounikey/manual/");
                         unsafe {
                             ShellExecuteW(hwnd, op.as_ptr(), url.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL);
                         }
