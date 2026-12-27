@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check for version bump
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          @'
+          import os
+          import re
+          import subprocess
+          import tomllib
+
+          def read_version(text: str) -> str:
+              return tomllib.loads(text)["package"]["version"]
+
+          with open("Cargo.toml", "r", encoding="utf-8-sig") as f:
+              version = read_version(f.read())
+
+          if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]*", version):
+              raise SystemExit(f"Invalid version string in Cargo.toml: {version!r}")
+
+          tag = f"v{version}"
+          event_name = os.environ["EVENT_NAME"]
+          before_sha = os.environ.get("BEFORE_SHA", "")
+
+          previous_version = None
+          if event_name == "push" and before_sha and before_sha != "0" * 40:
+              res = subprocess.run(
+                  ["git", "show", f"{before_sha}:Cargo.toml"],
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8-sig",
+              )
+              if res.returncode == 0:
+                  previous_version = read_version(res.stdout)
+
+          ls_remote = subprocess.run(
+              ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          tag_exists = bool(ls_remote.stdout.strip())
+
+          version_changed = version != previous_version
+          if event_name == "workflow_dispatch":
+              should_build = True
+              create_release = not tag_exists
+          else:
+              should_build = version_changed and not tag_exists
+              create_release = should_build
+
+          print(f"version={version} previous={previous_version} tag={tag} tag_exists={tag_exists}")
+          print(f"should_build={should_build} create_release={create_release}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as out:
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"should_build={str(should_build).lower()}\n")
+              out.write(f"create_release={str(create_release).lower()}\n")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install Rust toolchain
+        if: steps.version.outputs.should_build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run tests
+        if: steps.version.outputs.should_build == 'true'
+        run: cargo test
+
+      - name: Build release binary
+        if: steps.version.outputs.should_build == 'true'
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Generate SHA-256 checksum
+        if: steps.version.outputs.should_build == 'true'
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/neounikey.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "Expected binary not found at $exe"
+          }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  neounikey.exe" | Set-Content -LiteralPath "SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload build artifacts
+        if: steps.version.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: neounikey-${{ steps.version.outputs.tag }}-windows-x64
+          if-no-files-found: error
+          path: |
+            target/x86_64-pc-windows-msvc/release/neounikey.exe
+            SHA256SUMS.txt
+
+      - name: Create GitHub release
+        if: steps.version.outputs.create_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          gh release create $env:TAG `
+            --target $env:TARGET_SHA `
+            --title "NeoUnikey $env:TAG" `
+            --generate-notes `
+            "target/x86_64-pc-windows-msvc/release/neounikey.exe" `
+            "SHA256SUMS.txt"
