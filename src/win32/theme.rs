@@ -20,7 +20,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_HIDEPREFIX, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
     DT_VCENTER, DeleteDC, DeleteObject, DrawFocusRect, DrawTextW, EndPaint, ExcludeClipRect,
     FillRect, FrameRect, GetStockObject, GetSysColor, GetTextExtentPoint32W, GetWindowDC, HBITMAP,
-    HBRUSH, HDC, HFONT, HPEN, InvalidateRect, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID, PtInRect,
+    HBRUSH, HDC, HFONT, HPEN, InvalidateRect, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PATCOPY, PS_SOLID,
+    PatBlt, PtInRect,
     RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RGBQUAD, RedrawWindow,
     ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -53,7 +54,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DPICHANGED, WM_ENABLE, WM_ERASEBKGND, WM_GETFONT, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
     WM_QUERYUISTATE, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
-    WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE,
+    WM_TIMER, WM_UPDATEUISTATE, WS_EX_CLIENTEDGE, WS_HSCROLL, WS_VSCROLL,
 };
 
 use crate::win32::{from_wide, get_window_text, pixel_count, reg, to_wide, windows_build_number};
@@ -913,10 +914,12 @@ pub(crate) fn scale(px: i32, dpi: u32) -> i32 {
     }
 }
 
-fn paint_client_edge_border(hwnd: HWND) {
+/// Paints the dark rounded client-edge frame and returns `true` when the window had
+/// `WS_EX_CLIENTEDGE` and was handled.
+fn paint_client_edge_border(hwnd: HWND) -> bool {
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     if (ex_style & WS_EX_CLIENTEDGE) == 0 {
-        return;
+        return false;
     }
     let dpi = dpi_for_window(hwnd);
     let edge_x = unsafe { GetSystemMetricsForDpi(SM_CXEDGE, dpi) }.max(1);
@@ -924,40 +927,38 @@ fn paint_client_edge_border(hwnd: HWND) {
     let mut rc = RECT::default();
     unsafe {
         if GetWindowRect(hwnd, &mut rc) == 0 {
-            return;
+            return true;
         }
     }
     let w = rc.right - rc.left;
     let h = rc.bottom - rc.top;
     if w <= edge_x * 2 || h <= edge_y * 2 {
-        return;
+        return true;
     }
     let focused = unsafe { GetFocus() == hwnd };
 
     unsafe {
         let hdc = GetWindowDC(hwnd);
         if hdc.is_null() {
-            return;
+            return true;
         }
-        let inner_brush = ctrl_brush();
-        let top_inner = RECT { left: 0, top: 0, right: w, bottom: edge_y };
-        let bot_inner = RECT { left: 0, top: h - edge_y, right: w, bottom: h };
-        let left_inner = RECT { left: 0, top: 0, right: edge_x, bottom: h };
-        let right_inner = RECT { left: w - edge_x, top: 0, right: w, bottom: h };
-        FillRect(hdc, &top_inner, inner_brush);
-        FillRect(hdc, &bot_inner, inner_brush);
-        FillRect(hdc, &left_inner, inner_brush);
-        FillRect(hdc, &right_inner, inner_brush);
+        let old_brush = SelectObject(hdc, ctrl_brush());
+        let mid_h = h - edge_y * 2;
+        PatBlt(hdc, 0, 0, w, edge_y, PATCOPY);
+        PatBlt(hdc, 0, h - edge_y, w, edge_y, PATCOPY);
+        PatBlt(hdc, 0, edge_y, edge_x, mid_h, PATCOPY);
+        PatBlt(hdc, w - edge_x, edge_y, edge_x, mid_h, PATCOPY);
 
         let pen = if focused { border_focus_pen() } else { border_pen() };
         let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        SelectObject(hdc, GetStockObject(NULL_BRUSH));
         let radius = scale(3, dpi);
         RoundRect(hdc, 0, 0, w, h, radius, radius);
-        SelectObject(hdc, old_brush);
         SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
         ReleaseDC(hwnd, hdc);
     }
+    true
 }
 
 fn paint_popup_border(hwnd: HWND) {
@@ -2205,6 +2206,15 @@ unsafe extern "system" fn dark_ctrl_subclass(
         } else if eq_ascii_wide(cls, "Edit") || eq_ascii_wide(cls, "ListBox") {
             match msg {
                 WM_NCPAINT => {
+                    if eq_ascii_wide(cls, "Edit") {
+                        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                        if (style & (WS_VSCROLL | WS_HSCROLL)) == 0 {
+                            if paint_client_edge_border(hwnd) {
+                                return 0;
+                            }
+                            return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+                        }
+                    }
                     let ret = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
                     paint_client_edge_border(hwnd);
                     return ret;

@@ -21,8 +21,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::SystemServices::SS_LEFT;
 use windows_sys::Win32::UI::Controls::{
     BCM_SETIMAGELIST, BST_CHECKED, BST_UNCHECKED, BUTTON_IMAGELIST, BUTTON_IMAGELIST_ALIGN_CENTER,
-    BUTTON_IMAGELIST_ALIGN_LEFT, HIMAGELIST, ILC_COLOR32, ILC_MASK, ImageList_Create,
-    ImageList_Destroy, ImageList_ReplaceIcon,
+    BUTTON_IMAGELIST_ALIGN_LEFT, HIMAGELIST, ILC_COLOR32, ImageList_Create, ImageList_Destroy,
+    ImageList_ReplaceIcon,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -650,8 +650,7 @@ fn prewarm_button_icons(btn_icons: &[(HWND, char, bool)], dpi: u32) {
 
 fn create_button_icon_list(key: IconListKey) -> HIMAGELIST {
     let colors = key.palette.as_slice();
-    let himl =
-        unsafe { ImageList_Create(key.size, key.size, ILC_COLOR32 | ILC_MASK, colors.len() as i32, 0) };
+    let himl = unsafe { ImageList_Create(key.size, key.size, ILC_COLOR32, colors.len() as i32, 0) };
     if himl == 0 {
         return 0;
     }
