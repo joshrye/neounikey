@@ -2,7 +2,7 @@
 <img src="NeoUnikey.png" alt="Biểu tượng NeoUnikey" width="88" height="88">
 <div>
 <h1>NeoUnikey</h1>
-<p>NeoUnikey là bộ gõ tiếng Việt cho Windows 10 và Windows 11 bản 64-bit. Chương trình viết lại UniKeyNT 4.6 RC2 bằng Rust.</p>
+<p>NeoUnikey là bộ gõ tiếng Việt cho Windows 10 và Windows 11 bản 64-bit.</p>
 </div>
 </div>
 
