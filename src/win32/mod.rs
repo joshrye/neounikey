@@ -45,6 +45,8 @@ pub const WM_APP_SHOW_CONFIG: u32 = 0x0467;
 pub const WM_APP_CONVERT_CLIPBOARD: u32 = 0x0468;
 pub const WM_APP_SET_CHARSET: u32 = 0x0469;
 pub const WM_APP_SWITCH_NOTIFY: u32 = 0x046B;
+pub const SWITCH_NOTIFY_SILENT: usize = 1;
+pub const SWITCH_NOTIFY_TRAY_ONLY: usize = 2;
 
 pub fn main_window_title(elevated: bool) -> &'static str {
     if elevated {

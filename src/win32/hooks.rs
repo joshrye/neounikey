@@ -26,12 +26,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO,
+    CallNextHookEx, DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MENUEND, EVENT_SYSTEM_MENUPOPUPEND, EVENT_SYSTEM_MENUPOPUPSTART,
+    EVENT_SYSTEM_MENUSTART, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GW_OWNER,
     GetClassNameA, GetForegroundWindow, GetGUIThreadInfo, GetMessageExtraInfo, GetMessageW,
-    GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MB_ICONERROR, MSG,
-    OBJID_CLIENT, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SetWindowsHookExA,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_QUIT,
+    GetParent, GetWindow, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_UP, MB_ICONERROR, MSG, OBJID_CLIENT, OBJID_WINDOW, PostMessageW, PostThreadMessageW,
+    SetWindowsHookExA, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_QUIT,
 };
 
 use crate::charsets::CharsetId;
@@ -45,8 +47,8 @@ use crate::input_method::{InputMethodId, load_keymap_file};
 use crate::process_state::ProcessStateStore;
 use crate::win32::clipboard::set_clipboard_unicode;
 use crate::win32::{
-    WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
-    WM_APP_SWITCH_NOTIFY, msg_box,
+    SWITCH_NOTIFY_SILENT, SWITCH_NOTIFY_TRAY_ONLY, WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET,
+    WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT, WM_APP_SWITCH_NOTIFY, msg_box,
 };
 
 const MAX_QUEUED_KEYS: usize = 128;
@@ -241,6 +243,8 @@ struct HookState {
     focus_dirty: bool,
     fg_is_autocomplete: bool,
     fg_is_gdk: bool,
+    fg_is_win_x_host: bool,
+    win_x_menu_active: bool,
 
     // Cached keyboard layout for the foreground thread
     cached_hkl: isize,
@@ -295,6 +299,8 @@ impl HookState {
             focus_dirty: true,
             fg_is_autocomplete: false,
             fg_is_gdk: false,
+            fg_is_win_x_host: false,
+            win_x_menu_active: false,
             cached_hkl: 0,
             cached_hkl_tid: 0,
             hkl_is_us_qwerty: false,
@@ -324,7 +330,7 @@ impl HookState {
         let quirks_changed = self.pref.quirk_processes != normalized_quirks;
         self.pref = pref.clone();
         self.pref.quirk_processes = normalized_quirks;
-        self.engine.options.viet_mode = pref.vietnamese;
+        self.engine.options.viet_mode = self.effective_vietnamese();
         self.engine.options.free_marking = pref.free_marking;
         self.engine.options.modern_style = pref.modern_style;
         self.engine.options.macro_enabled = pref.macro_enabled;
@@ -357,6 +363,7 @@ impl HookState {
             self.cached_hkl_tid = 0;
             self.fg_is_autocomplete = false;
             self.fg_is_gdk = false;
+            self.fg_is_win_x_host = false;
         }
         if !pref.per_app_mode {
             self.last_app_pid = 0;
@@ -365,6 +372,30 @@ impl HookState {
         }
         self.hotkey_tracker.reset();
         self.engine.reset();
+    }
+
+    #[inline]
+    fn effective_vietnamese(&self) -> bool {
+        self.pref.vietnamese && !self.win_x_menu_active
+    }
+
+    /// Updates the temporary Win+X menu override without mutating `pref.vietnamese`.
+    /// Returns `true` if the effective E/V mode changed and the tray icon should refresh.
+    fn set_win_x_menu_active(&mut self, active: bool) -> bool {
+        if self.win_x_menu_active == active {
+            return false;
+        }
+        let prev_effective = self.effective_vietnamese();
+        self.win_x_menu_active = active;
+        let new_effective = self.effective_vietnamese();
+        self.engine.options.viet_mode = new_effective;
+        self.engine.reset();
+        if active {
+            self.shift_tap_pending = false;
+            self.ctrl_tap_pending = false;
+            self.hotkey_tracker.reset();
+        }
+        prev_effective != new_effective
     }
 
     fn record_mode_for_target(
@@ -408,7 +439,7 @@ impl HookState {
         if let Some(target_mode) = self.process_states.get_for_pid(pid, exe) {
             if target_mode != self.pref.vietnamese {
                 self.pref.vietnamese = target_mode;
-                self.engine.options.viet_mode = target_mode;
+                self.engine.options.viet_mode = self.effective_vietnamese();
                 self.engine.reset();
                 return true;
             }
@@ -465,12 +496,19 @@ pub fn reload_user_keymap(path: &std::path::Path) {
 }
 
 pub fn toggle_vietnamese_mode() -> bool {
-    let fg_app = if state_lock().lock().unwrap().pref.per_app_mode {
+    let fg = unsafe { GetForegroundWindow() };
+    let win_x_open = is_win_x_menu_open_now(fg);
+    let per_app = state_lock().lock().unwrap().pref.per_app_mode;
+    let fg_app = if per_app && !win_x_open {
         resolve_foreground_app()
     } else {
         None
     };
     let mut st = state_lock().lock().unwrap();
+    st.set_win_x_menu_active(win_x_open);
+    if win_x_open {
+        return false;
+    }
     let new_mode = !st.pref.vietnamese;
     st.pref.vietnamese = new_mode;
     st.engine.options.viet_mode = new_mode;
@@ -480,7 +518,7 @@ pub fn toggle_vietnamese_mode() -> bool {
 }
 
 pub fn is_vietnamese_mode() -> bool {
-    state_lock().lock().unwrap().pref.vietnamese
+    state_lock().lock().unwrap().effective_vietnamese()
 }
 
 pub fn get_pref_snapshot() -> UserPref {
@@ -495,7 +533,7 @@ pub fn start_hooks() -> JoinHandle<()> {
         let mouse = SetWindowsHookExA(WH_MOUSE_LL, Some(mouse_hook_proc), ptr::null_mut(), 0);
         let win_ev = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_MENUPOPUPEND,
             ptr::null_mut(),
             Some(win_event_proc),
             0,
@@ -611,12 +649,150 @@ fn cache_pid_exe(st: &mut HookState, pid: u32, exe_upper: String) -> bool {
     is_quirk
 }
 
+const WIN_X_TRAY_CLASSES: &[&[u8]] = &[b"Shell_TrayWnd", b"Shell_SecondaryTrayWnd"];
+
 const IGNORED_PER_APP_CLASSES: &[&[u8]] = &[
     b"Shell_TrayWnd",
     b"Shell_SecondaryTrayWnd",
     b"NotifyIconOverflowWindow",
     b"TopLevelWindowForOverflowXamlIsland",
+    b"LauncherTipWnd",
 ];
+
+fn matching_tray_class(class_name: &[u8]) -> Option<&'static [u8]> {
+    WIN_X_TRAY_CLASSES
+        .iter()
+        .copied()
+        .find(|c| class_name.eq_ignore_ascii_case(c))
+}
+
+fn is_tray_class(class_name: &[u8]) -> bool {
+    matching_tray_class(class_name).is_some()
+}
+
+fn is_win_x_host_class(class_name: &[u8], owner_or_parent_class: Option<&[u8]>) -> bool {
+    if class_name.eq_ignore_ascii_case(b"LauncherTipWnd") || is_tray_class(class_name) {
+        return true;
+    }
+    class_name.eq_ignore_ascii_case(b"Button") && owner_or_parent_class.is_some_and(is_tray_class)
+}
+
+fn is_win_x_menu_state(
+    fg_class: &[u8],
+    fg_owner_or_parent_class: Option<&[u8]>,
+    in_menu_mode: bool,
+    menu_owner_class: Option<&[u8]>,
+    menu_owner_parent_class: Option<&[u8]>,
+) -> bool {
+    if fg_class.eq_ignore_ascii_case(b"LauncherTipWnd") {
+        return true;
+    }
+    if !in_menu_mode {
+        return false;
+    }
+    if let Some(mc) = menu_owner_class {
+        if is_win_x_host_class(mc, menu_owner_parent_class) {
+            return true;
+        }
+    }
+    is_win_x_host_class(fg_class, fg_owner_or_parent_class)
+}
+
+fn class_name_bytes(hwnd: HWND, buf: &mut [u8; 64]) -> Option<&[u8]> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let n = unsafe { GetClassNameA(hwnd, buf.as_mut_ptr(), (buf.len() - 1) as i32) };
+    if n <= 0 {
+        None
+    } else {
+        Some(&buf[..n as usize])
+    }
+}
+
+fn window_owner_or_parent_tray_class(hwnd: HWND) -> Option<&'static [u8]> {
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut buf = [0u8; 64];
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
+    if let Some(cls) = class_name_bytes(owner, &mut buf).and_then(matching_tray_class) {
+        return Some(cls);
+    }
+    let parent = unsafe { GetParent(hwnd) };
+    if parent != owner {
+        if let Some(cls) = class_name_bytes(parent, &mut buf).and_then(matching_tray_class) {
+            return Some(cls);
+        }
+    }
+    None
+}
+
+fn is_win_x_host_window(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || pid == 0
+        || pid == std::process::id()
+    {
+        return false;
+    }
+    let mut cls_buf = [0u8; 64];
+    let Some(cls) = class_name_bytes(hwnd, &mut cls_buf) else {
+        return false;
+    };
+    let parent_cls = if cls.eq_ignore_ascii_case(b"Button") {
+        window_owner_or_parent_tray_class(hwnd)
+    } else {
+        None
+    };
+    is_win_x_host_class(cls, parent_cls)
+}
+
+fn is_win_x_menu_open_now(fg: HWND) -> bool {
+    if fg.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    let tid = unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+    if tid == 0 || pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let mut fg_cls_buf = [0u8; 64];
+    let Some(fg_cls) = class_name_bytes(fg, &mut fg_cls_buf) else {
+        return false;
+    };
+    let fg_parent_cls = if fg_cls.eq_ignore_ascii_case(b"Button") {
+        window_owner_or_parent_tray_class(fg)
+    } else {
+        None
+    };
+    let mut gui = GUITHREADINFO::default();
+    gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    let in_menu_mode = unsafe { GetGUIThreadInfo(tid, &mut gui) } != 0
+        && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0;
+    let mut menu_cls_buf = [0u8; 64];
+    let (menu_owner_cls, menu_owner_parent_cls) = if in_menu_mode && !gui.hwndMenuOwner.is_null() {
+        let mc = class_name_bytes(gui.hwndMenuOwner, &mut menu_cls_buf);
+        let mp = if mc.is_some_and(|c| c.eq_ignore_ascii_case(b"Button")) {
+            window_owner_or_parent_tray_class(gui.hwndMenuOwner)
+        } else {
+            None
+        };
+        (mc, mp)
+    } else {
+        (None, None)
+    };
+    is_win_x_menu_state(
+        fg_cls,
+        fg_parent_cls,
+        in_menu_mode,
+        menu_owner_cls,
+        menu_owner_parent_cls,
+    )
+}
 
 fn is_ignored_per_app_class(class_name: &[u8]) -> bool {
     IGNORED_PER_APP_CLASSES
@@ -633,11 +809,13 @@ fn is_ignored_per_app_window(hwnd: HWND, pid: u32) -> bool {
         return true;
     }
     let mut cls = [0u8; 64];
-    let n = unsafe { GetClassNameA(hwnd, cls.as_mut_ptr(), (cls.len() - 1) as i32) };
-    if n <= 0 {
+    let Some(class_name) = class_name_bytes(hwnd, &mut cls) else {
         return false;
+    };
+    if is_ignored_per_app_class(class_name) {
+        return true;
     }
-    is_ignored_per_app_class(&cls[..n as usize])
+    class_name.eq_ignore_ascii_case(b"Button") && window_owner_or_parent_tray_class(hwnd).is_some()
 }
 
 fn resolve_exe_for_pid(pid: u32) -> String {
@@ -678,6 +856,7 @@ fn refresh_foreground(st: &mut HookState) {
             st.cached_focus = ptr::null_mut();
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
+            st.fg_is_win_x_host = false;
             st.fg_tid = 0;
             st.focus_dirty = false;
             st.cached_hkl_tid = 0;
@@ -700,6 +879,7 @@ fn refresh_foreground(st: &mut HookState) {
             st.cached_hkl_tid = 0;
             st.fg_is_autocomplete = false;
             st.fg_is_gdk = false;
+            st.fg_is_win_x_host = false;
             return;
         }
         let mut gui = GUITHREADINFO::default();
@@ -715,6 +895,7 @@ fn refresh_foreground(st: &mut HookState) {
         st.cached_hkl_tid = 0;
         st.fg_is_autocomplete = false;
         st.fg_is_gdk = false;
+        st.fg_is_win_x_host = is_win_x_host_window(fg);
 
         if has_gui {
             let mut fpid = 0u32;
@@ -1261,8 +1442,18 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         if !st.hooks_active {
             return unsafe { CallNextHookEx(kbd_hook, n_code, w_param, l_param) };
         }
-        if !is_up && (st.pref.vietnamese || (st.pref.macro_enabled && st.pref.always_macro)) {
+        if !is_up
+            && (st.pref.vietnamese
+                || (st.pref.macro_enabled && st.pref.always_macro)
+                || st.win_x_menu_active
+                || st.fg_is_win_x_host)
+        {
             refresh_foreground(st);
+            if (st.win_x_menu_active || st.fg_is_win_x_host)
+                && st.set_win_x_menu_active(is_win_x_menu_open_now(st.cached_fg))
+            {
+                post_msg = Some((st.hwnd_main, WM_APP_SWITCH_NOTIFY, SWITCH_NOTIFY_TRAY_ONLY));
+            }
         }
         let mods = read_key_modifiers(vk, is_up);
         let (shift, ctrl, alt, lshift, rshift, win_down, caps, numlock) = (
@@ -1283,11 +1474,15 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         st.left_shift_was_down = lshift;
         st.right_shift_was_down = rshift;
 
-        // 1. Configurable E/V switch hotkey tracking
-        let hk = st.pref.switch_hotkey;
-        let hk_act = st.hotkey_tracker.on_key(hk, i32::from(vk), is_up, mods.ev_mods);
-        if hk_act.swallow {
-            swallow = true;
+        // 1. Configurable E/V switch hotkey tracking (disabled while Win+X menu is open)
+        let mut hk_trigger = false;
+        if !st.win_x_menu_active {
+            let hk = st.pref.switch_hotkey;
+            let hk_act = st.hotkey_tracker.on_key(hk, i32::from(vk), is_up, mods.ev_mods);
+            if hk_act.swallow {
+                swallow = true;
+            }
+            hk_trigger = hk_act.trigger;
         }
 
         if !is_up {
@@ -1311,7 +1506,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
             st.engine.reset();
         }
 
-        if hk_act.trigger {
+        if hk_trigger {
             let new_mode = !st.pref.vietnamese;
             st.pref.vietnamese = new_mode;
             st.engine.options.viet_mode = new_mode;
@@ -1351,7 +1546,8 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
 
         // 3. Shift-release manual non-VN restore (clean standalone Shift tap)
         if !swallow
-            && !hk_act.trigger
+            && !hk_trigger
+            && !st.win_x_menu_active
             && is_up
             && (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT)
         {
@@ -1373,6 +1569,7 @@ unsafe extern "system" fn kbd_hook_proc(n_code: i32, w_param: WPARAM, l_param: L
         // 4. Main key processing
         if !swallow
             && !is_up
+            && !st.win_x_menu_active
             && (st.pref.vietnamese || (st.pref.macro_enabled && st.pref.always_macro))
         {
             if ctrl || alt || win_down {
@@ -1493,19 +1690,56 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
 
 unsafe extern "system" fn win_event_proc(
     _hook: HWINEVENTHOOK,
-    _event: u32,
-    _hwnd: HWND,
+    event: u32,
+    hwnd: HWND,
     _id_obj: i32,
     _id_child: i32,
     _thread: u32,
     _time: u32,
 ) {
     let fg = unsafe { GetForegroundWindow() };
+    let fg_is_win_x_host = is_win_x_host_window(fg);
+    let win_x_open = match event {
+        EVENT_SYSTEM_MENUSTART => is_win_x_menu_open_now(fg) || is_win_x_host_window(hwnd),
+        EVENT_SYSTEM_MENUEND => {
+            if is_win_x_host_window(hwnd) {
+                false
+            } else {
+                is_win_x_menu_open_now(fg)
+            }
+        }
+        EVENT_SYSTEM_MENUPOPUPSTART | EVENT_SYSTEM_MENUPOPUPEND | EVENT_SYSTEM_FOREGROUND => {
+            is_win_x_menu_open_now(fg)
+        }
+        _ => return,
+    };
+
+    if event != EVENT_SYSTEM_FOREGROUND {
+        let notify = {
+            let Ok(mut st) = state_lock().lock() else {
+                return;
+            };
+            st.fg_is_win_x_host = fg_is_win_x_host;
+            if st.set_win_x_menu_active(win_x_open) {
+                Some(st.hwnd_main)
+            } else {
+                None
+            }
+        };
+        if let Some(hwnd_main) = notify {
+            if !hwnd_main.is_null() {
+                unsafe { PostMessageW(hwnd_main, WM_APP_SWITCH_NOTIFY, SWITCH_NOTIFY_TRAY_ONLY, 0) };
+            }
+        }
+        return;
+    }
+
     let mut pid = 0u32;
     if !fg.is_null() {
         unsafe { GetWindowThreadProcessId(fg, &mut pid) };
     }
-    let per_app = {
+    let ignored = fg.is_null() || pid == 0 || is_ignored_per_app_window(fg, pid);
+    let (per_app, notify_early) = {
         let Ok(mut st) = state_lock().lock() else {
             return;
         };
@@ -1513,28 +1747,47 @@ unsafe extern "system" fn win_event_proc(
         st.cached_focus = ptr::null_mut();
         st.focus_dirty = true;
         st.cached_hkl_tid = 0;
-        if !st.pref.per_app_mode || fg.is_null() || pid == 0 {
-            return;
+        st.fg_is_win_x_host = fg_is_win_x_host;
+        if !st.pref.per_app_mode || ignored {
+            let notify = if st.set_win_x_menu_active(win_x_open) {
+                Some((st.hwnd_main, SWITCH_NOTIFY_TRAY_ONLY))
+            } else {
+                None
+            };
+            (false, notify)
+        } else {
+            (true, None)
         }
-        st.pref.per_app_mode
     };
-    if !per_app || is_ignored_per_app_window(fg, pid) {
+    if !per_app {
+        if let Some((hwnd_main, wp)) = notify_early {
+            if !hwnd_main.is_null() {
+                unsafe { PostMessageW(hwnd_main, WM_APP_SWITCH_NOTIFY, wp, 0) };
+            }
+        }
         return;
     }
     let exe = resolve_exe_for_pid(pid);
-    let mut notify: Option<HWND> = None;
-    {
+    let notify = {
         let Ok(mut st) = state_lock().lock() else {
             return;
         };
-        if st.handle_per_app_focus(pid, &exe) {
-            notify = Some(st.hwnd_main);
-        }
-    }
-    if let Some(hwnd) = notify {
-        if !hwnd.is_null() {
+        let prev_eff = st.effective_vietnamese();
+        let win_x_changed = st.set_win_x_menu_active(win_x_open);
+        let per_app_changed = st.handle_per_app_focus(pid, &exe);
+        let new_eff = st.effective_vietnamese();
+        if per_app_changed && !st.win_x_menu_active && !win_x_changed {
             // wParam = 1 suppresses switch sound for automatic per-app window switches.
-            unsafe { PostMessageW(hwnd, WM_APP_SWITCH_NOTIFY, 1, 0) };
+            Some((st.hwnd_main, SWITCH_NOTIFY_SILENT))
+        } else if prev_eff != new_eff {
+            Some((st.hwnd_main, SWITCH_NOTIFY_TRAY_ONLY))
+        } else {
+            None
+        }
+    };
+    if let Some((hwnd_main, wp)) = notify {
+        if !hwnd_main.is_null() {
+            unsafe { PostMessageW(hwnd_main, WM_APP_SWITCH_NOTIFY, wp, 0) };
         }
     }
 }
@@ -1579,6 +1832,7 @@ mod tests {
             b"Shell_SecondaryTrayWnd",
             b"NotifyIconOverflowWindow",
             b"TopLevelWindowForOverflowXamlIsland",
+            b"LauncherTipWnd",
             b"shell_traywnd",
         ] {
             assert!(is_ignored_per_app_class(cls), "expected ignored: {:?}", std::str::from_utf8(cls));
@@ -1593,6 +1847,118 @@ mod tests {
         ] {
             assert!(!is_ignored_per_app_class(cls), "expected tracked: {:?}", std::str::from_utf8(cls));
         }
+    }
+
+    #[test]
+    fn win_x_host_and_menu_state_match_shell_hosts_only() {
+        assert!(is_win_x_host_class(b"LauncherTipWnd", None));
+        assert!(is_win_x_host_class(b"launchertipwnd", None));
+        assert!(is_win_x_host_class(b"Shell_TrayWnd", None));
+        assert!(is_win_x_host_class(b"Shell_SecondaryTrayWnd", None));
+        assert!(is_win_x_host_class(b"Button", Some(b"Shell_TrayWnd")));
+        assert!(is_win_x_host_class(b"button", Some(b"shell_secondarytraywnd")));
+        assert!(!is_win_x_host_class(b"Button", None));
+        assert!(!is_win_x_host_class(b"Button", Some(b"CabinetWClass")));
+        assert!(!is_win_x_host_class(b"CabinetWClass", None));
+        assert!(!is_win_x_host_class(b"Chrome_WidgetWin_1", None));
+
+        // Windows 10/older Win+X host matches even without GUI menu flag.
+        assert!(is_win_x_menu_state(b"LauncherTipWnd", None, false, None, None));
+        // Windows 11 Start button (owned by Shell_TrayWnd) matches only while in menu mode.
+        assert!(!is_win_x_menu_state(b"Button", Some(b"Shell_TrayWnd"), false, None, None));
+        assert!(is_win_x_menu_state(
+            b"Button",
+            Some(b"Shell_TrayWnd"),
+            true,
+            Some(b"Button"),
+            Some(b"Shell_TrayWnd"),
+        ));
+        // Popup menu (#32768) owned by Start button or taskbar matches.
+        assert!(is_win_x_menu_state(
+            b"#32768",
+            None,
+            true,
+            Some(b"Button"),
+            Some(b"Shell_TrayWnd"),
+        ));
+        assert!(is_win_x_menu_state(
+            b"#32768",
+            None,
+            true,
+            Some(b"Shell_TrayWnd"),
+            None,
+        ));
+        // Context menus in File Explorer / normal apps do not match.
+        assert!(!is_win_x_menu_state(
+            b"CabinetWClass",
+            None,
+            true,
+            Some(b"CabinetWClass"),
+            None,
+        ));
+        assert!(!is_win_x_menu_state(
+            b"#32768",
+            None,
+            true,
+            Some(b"Notepad"),
+            None,
+        ));
+    }
+
+    #[test]
+    fn win_x_menu_forces_english_without_mutating_pref_or_per_app_state() {
+        let mut st = new_per_app_state();
+        st.process_states.set_for_pid(20, "CODE.EXE", true);
+        st.process_states.set_for_pid(10, "EXPLORER.EXE", true);
+        assert!(!st.handle_per_app_focus(20, "CODE.EXE"));
+        assert!(st.effective_vietnamese());
+        assert!(st.engine.options.viet_mode);
+
+        // Opening Win+X forces E and clears pending tap/hotkey state while keeping pref V.
+        st.shift_tap_pending = true;
+        st.ctrl_tap_pending = true;
+        assert!(st.set_win_x_menu_active(true));
+        assert!(st.pref.vietnamese);
+        assert!(!st.effective_vietnamese());
+        assert!(!st.engine.options.viet_mode);
+        assert!(!st.shift_tap_pending);
+        assert!(!st.ctrl_tap_pending);
+        // Repeated active=true is a no-op.
+        assert!(!st.set_win_x_menu_active(true));
+
+        // Applying pref while Win+X is open keeps engine forced to E.
+        let mut updated = st.pref.clone();
+        updated.vietnamese = true;
+        st.apply_pref(&updated);
+        assert!(st.pref.vietnamese);
+        assert!(!st.effective_vietnamese());
+        assert!(!st.engine.options.viet_mode);
+
+        // Closing Win+X restores V without touching saved per-app states.
+        assert!(st.set_win_x_menu_active(false));
+        assert!(st.effective_vietnamese());
+        assert!(st.engine.options.viet_mode);
+        assert_eq!(st.process_states.get_for_pid(20, "CODE.EXE"), Some(true));
+        assert_eq!(st.process_states.get_for_pid(10, "EXPLORER.EXE"), Some(true));
+
+        // When already in E mode, entering/leaving Win+X reports no tray change.
+        st.pref.vietnamese = false;
+        st.engine.options.viet_mode = false;
+        assert!(!st.set_win_x_menu_active(true));
+        assert!(!st.effective_vietnamese());
+        assert!(!st.set_win_x_menu_active(false));
+        assert!(!st.effective_vietnamese());
+
+        // Closing Win+X directly into an app saved as E leaves engine in E.
+        st.pref.vietnamese = true;
+        st.engine.options.viet_mode = true;
+        st.process_states.set_for_pid(30, "WINDOWSTERMINAL.EXE", false);
+        assert!(st.set_win_x_menu_active(true));
+        let prev_eff = st.effective_vietnamese();
+        st.set_win_x_menu_active(false);
+        assert!(st.handle_per_app_focus(30, "WINDOWSTERMINAL.EXE"));
+        assert_eq!(prev_eff, st.effective_vietnamese());
+        assert!(!st.engine.options.viet_mode);
     }
 
     #[test]

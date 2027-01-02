@@ -32,9 +32,9 @@ mod app {
     use neounikey::win32::theme;
     use neounikey::win32::tray;
     use neounikey::win32::{
-        WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG, WM_APP_SHOW_TOOLKIT,
-        WM_APP_SWITCH_NOTIFY, WM_APP_TRAY, instance, load_app_icon_shared, main_window_title,
-        msg_box, to_wide,
+        SWITCH_NOTIFY_TRAY_ONLY, WM_APP_CONVERT_CLIPBOARD, WM_APP_SET_CHARSET, WM_APP_SHOW_CONFIG,
+        WM_APP_SHOW_TOOLKIT, WM_APP_SWITCH_NOTIFY, WM_APP_TRAY, instance, load_app_icon_shared,
+        main_window_title, msg_box, to_wide,
     };
 
     struct MainState {
@@ -209,7 +209,11 @@ mod app {
                 return 0;
             }
             WM_APP_SWITCH_NOTIFY => {
-                notify_mode_switch(hooks::is_vietnamese_mode(), wp != 0);
+                if wp == SWITCH_NOTIFY_TRAY_ONLY {
+                    refresh_tray(hooks::is_vietnamese_mode());
+                } else {
+                    notify_mode_switch(hooks::is_vietnamese_mode(), wp != 0);
+                }
                 return 0;
             }
             WM_COMMAND => {
