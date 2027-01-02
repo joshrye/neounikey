@@ -21,6 +21,26 @@
 * **Chuyển đổi bảng mã giữ nguyên định dạng:** Dễ dàng chuyển đổi bảng mã cho đoạn văn bản đang copy hoặc các file `.txt`, `.rtf` mà vẫn giữ nguyên màu sắc và kiểu trình bày.
 * **Gõ được trong mọi ứng dụng hệ thống:** Mặc định chạy bằng quyền quản trị (Admin) để gõ được tiếng Việt trong các cửa sổ như Task Manager hay Terminal (có thể tắt trong bảng điều khiển nếu không cần).
 
+## Ảnh chụp màn hình
+
+### Bảng điều khiển
+
+| Chế độ sáng | Chế độ tối |
+| --- | --- |
+| ![Bảng điều khiển NeoUnikey ở chế độ sáng](screenshots/control-panel-light.png) | ![Bảng điều khiển NeoUnikey ở chế độ tối](screenshots/control-panel-dark.png) |
+
+### Công cụ chuyển mã
+
+| Chế độ sáng | Chế độ tối |
+| --- | --- |
+| ![Công cụ chuyển mã ở chế độ sáng](screenshots/toolkit-light.png) | ![Công cụ chuyển mã ở chế độ tối](screenshots/toolkit-dark.png) |
+
+### Bảng gõ tắt
+
+| Chế độ sáng | Chế độ tối |
+| --- | --- |
+| ![Bảng gõ tắt ở chế độ sáng](screenshots/macro-light.png) | ![Bảng gõ tắt ở chế độ tối](screenshots/macro-dark.png) |
+
 ## Bắt đầu nhanh
 
 1. Tải tệp `.zip` từ [bản phát hành mới nhất](https://github.com/joshrye/neounikey/releases/latest) và giải nén `neounikey.exe` vào một thư mục có quyền ghi.
